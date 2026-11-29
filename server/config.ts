@@ -31,19 +31,31 @@ const SECRET_FILE_MAX_BYTES = 64 * 1024;
  * never the contents.
  */
 function readSecretFile(fileVar: string, file: string): string {
-  let raw: string;
+  // Checks and read go through one descriptor (no stat-then-read race), and the
+  // read itself is bounded, so a file that grows after fstat is still capped.
+  let bytes: Buffer;
+  let fd: number | undefined;
   try {
-    const stat = fs.statSync(file);
-    if (!stat.isFile()) throw new Error(`${fileVar}: ${file} is not a regular file`);
-    if (stat.size > SECRET_FILE_MAX_BYTES) {
+    fd = fs.openSync(file, 'r');
+    if (!fs.fstatSync(fd).isFile()) throw new Error(`${fileVar}: ${file} is not a regular file`);
+    const buffer = Buffer.alloc(SECRET_FILE_MAX_BYTES + 1);
+    let length = 0;
+    let read: number;
+    while (length < buffer.length && (read = fs.readSync(fd, buffer, length, buffer.length - length, null)) > 0) {
+      length += read;
+    }
+    if (length > SECRET_FILE_MAX_BYTES) {
       throw new Error(`${fileVar}: ${file} is larger than ${SECRET_FILE_MAX_BYTES} bytes`);
     }
-    raw = fs.readFileSync(file, 'utf8');
+    bytes = buffer.subarray(0, length);
   } catch (err) {
     if (err instanceof Error && err.message.startsWith(`${fileVar}:`)) throw err;
     const code = (err as NodeJS.ErrnoException).code ?? 'read error';
     throw new Error(`${fileVar}: cannot read ${file} (${code})`);
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
   }
+  const raw = bytes.toString('utf8');
   const value = raw.replace(/\r?\n$/, '');
   // Unlike a blank variable (Unraid passes blank template fields), a blank file
   // is never intentional: most likely the secret agent failed to write it.
