@@ -1,17 +1,32 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { describe, it } from 'node:test';
+import { after, describe, it } from 'node:test';
 
-/** config.ts reads the environment at import time, so load it in a child process. */
-function loadConfig(env: Record<string, string>) {
-  const configUrl = new URL('../server/config.ts', import.meta.url).href;
-  const out = execFileSync(
+/** config.ts reads the environment at import time, so run code in a child process. */
+function runModule(env: Record<string, string>, module: string, code: string): string {
+  const url = new URL(module, import.meta.url).href;
+  return execFileSync(
     process.execPath,
-    ['--input-type=module', '-e', `const { config } = await import(${JSON.stringify(configUrl)}); console.log(JSON.stringify(config));`],
-    { env: { PATH: process.env.PATH ?? '', ...env }, encoding: 'utf8' },
-  );
-  return JSON.parse(out);
+    ['--input-type=module', '-e', `const m = await import(${JSON.stringify(url)}); ${code}`],
+    { env: { PATH: process.env.PATH ?? '', ...env }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+  ).trim();
+}
+
+function loadConfig(env: Record<string, string>) {
+  return JSON.parse(runModule(env, '../server/config.ts', 'console.log(JSON.stringify(m.config));'));
+}
+
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'bambu-controller-secret-file-'));
+after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+let fileCount = 0;
+function secretFile(contents: string): string {
+  const file = path.join(tmp, `secret-${++fileCount}`);
+  fs.writeFileSync(file, contents);
+  return file;
 }
 
 describe('configuration from environment variables', () => {
@@ -47,5 +62,83 @@ describe('configuration from environment variables', () => {
     assert.throws(() => loadConfig({ APP_SECRET: 'too-short' }), /APP_SECRET must be at least 16 characters/);
     assert.equal(loadConfig({ APP_SECRET: ' a secret, spaces kept ' }).appSecret, ' a secret, spaces kept ');
     assert.equal(loadConfig({ APP_SECRET: '  ' }).appSecret, null);
+  });
+
+  describe('APP_SECRET_FILE', () => {
+    const value = 'Zm9v YmFy+/base64-ish=='; // internal space on purpose
+
+    it('reads the secret from the file', () => {
+      assert.equal(loadConfig({ APP_SECRET_FILE: secretFile(value) }).appSecret, value);
+    });
+
+    it('strips a single trailing \\n or \\r\\n, and nothing else', () => {
+      assert.equal(loadConfig({ APP_SECRET_FILE: secretFile(`${value}\n`) }).appSecret, value);
+      assert.equal(loadConfig({ APP_SECRET_FILE: secretFile(`${value}\r\n`) }).appSecret, value);
+      assert.equal(loadConfig({ APP_SECRET_FILE: secretFile(`  ${value} \n`) }).appSecret, `  ${value} `);
+      assert.equal(loadConfig({ APP_SECRET_FILE: secretFile(`${value}\n\n`) }).appSecret, `${value}\n`);
+      assert.equal(loadConfig({ APP_SECRET_FILE: secretFile(`\t${value}\t`) }).appSecret, `\t${value}\t`);
+    });
+
+    it('rejects APP_SECRET and APP_SECRET_FILE together', () => {
+      assert.throws(
+        () => loadConfig({ APP_SECRET: value, APP_SECRET_FILE: secretFile(value) }),
+        /APP_SECRET and APP_SECRET_FILE are mutually exclusive/,
+      );
+    });
+
+    it('treats a blank APP_SECRET or APP_SECRET_FILE as unset (Unraid blank fields)', () => {
+      assert.equal(loadConfig({ APP_SECRET: '', APP_SECRET_FILE: secretFile(value) }).appSecret, value);
+      assert.equal(loadConfig({ APP_SECRET: value, APP_SECRET_FILE: ' ' }).appSecret, value);
+    });
+
+    it('fails on a missing or unreadable file instead of falling back to data/secret.key', () => {
+      assert.throws(
+        () => loadConfig({ APP_SECRET_FILE: path.join(tmp, 'does-not-exist') }),
+        /APP_SECRET_FILE: cannot read .*does-not-exist \(ENOENT\)/,
+      );
+      assert.throws(() => loadConfig({ APP_SECRET_FILE: tmp }), /APP_SECRET_FILE: .* is not a regular file/);
+    });
+
+    it('fails on an empty file (a blank variable means unset, a blank file is a broken secret)', () => {
+      for (const contents of ['', '\n', '  \r\n']) {
+        assert.throws(() => loadConfig({ APP_SECRET_FILE: secretFile(contents) }), /APP_SECRET_FILE: .* is empty/);
+      }
+    });
+
+    it('applies the minimum length to the file contents, without printing them', () => {
+      assert.throws(
+        () => loadConfig({ APP_SECRET_FILE: secretFile('too-short\n') }),
+        (err: Error) => {
+          assert.match(err.message, /APP_SECRET must be at least 16 characters \(read from APP_SECRET_FILE\)/);
+          assert.doesNotMatch(err.message, /too-short/);
+          return true;
+        },
+      );
+    });
+
+    it('refuses files over 64 KB', () => {
+      assert.throws(
+        () => loadConfig({ APP_SECRET_FILE: secretFile('x'.repeat(64 * 1024 + 1)) }),
+        /APP_SECRET_FILE: .* is larger than 65536 bytes/,
+      );
+      assert.equal(loadConfig({ APP_SECRET_FILE: secretFile('x'.repeat(64 * 1024)) }).appSecret.length, 64 * 1024);
+    });
+
+    it('derives the same encryption key as the plain variable', () => {
+      const key = (env: Record<string, string>) =>
+        crypto.createHash('sha256').update(loadConfig(env).appSecret).digest('hex');
+      const fromEnv = key({ APP_SECRET: value });
+      assert.equal(key({ APP_SECRET_FILE: secretFile(`${value}\n`) }), fromEnv);
+      assert.equal(key({ APP_SECRET_FILE: secretFile(`${value}\r\n`) }), fromEnv);
+
+      // End to end: an access code encrypted with APP_SECRET decrypts with APP_SECRET_FILE.
+      const encrypted = runModule({ APP_SECRET: value }, '../server/secrets.ts', 'console.log(m.encrypt("12345678"));');
+      const decrypted = runModule(
+        { APP_SECRET_FILE: secretFile(`${value}\n`) },
+        '../server/secrets.ts',
+        `console.log(m.decrypt(${JSON.stringify(encrypted)}));`,
+      );
+      assert.equal(decrypted, '12345678');
+    });
   });
 });

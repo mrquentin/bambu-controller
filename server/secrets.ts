@@ -7,8 +7,9 @@ import { config } from './config.ts';
  * Encryption at rest for printer access codes (AES-256-GCM).
  *
  * Key source, in order:
- *  1. APP_SECRET env var (any string; hashed to 32 bytes). Recommended: keep
- *     it outside the data volume so a copied database alone is useless.
+ *  1. APP_SECRET env var, or the file named by APP_SECRET_FILE (any string;
+ *     hashed to 32 bytes). Recommended: keep it outside the data volume so a
+ *     copied database alone is useless.
  *  2. data/secret.key, generated on first start (owner-only permissions).
  */
 const PREFIX = 'enc:v1:';
@@ -47,6 +48,6 @@ export function decrypt(stored: string): string {
   try {
     return Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString('utf8');
   } catch {
-    throw new Error('Could not decrypt a stored access code — was APP_SECRET or secret.key changed?');
+    throw new Error('Could not decrypt a stored access code — was APP_SECRET (APP_SECRET_FILE) or secret.key changed?');
   }
 }
