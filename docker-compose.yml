@@ -16,6 +16,12 @@ services:
       # Key for encrypting printer access codes at rest. Keep it out of the
       # data volume (e.g. in a .env file next to this compose file):
       APP_SECRET: ${APP_SECRET:?Set APP_SECRET (e.g. openssl rand -base64 32) in .env}
+      # Or read it from a file (Docker secret / secrets agent) instead: remove
+      # APP_SECRET above and mount the file read-only, e.g.
+      #   APP_SECRET_FILE: /run/secrets/APP_SECRET
+      # with  volumes: - /path/to/APP_SECRET:/run/secrets/APP_SECRET:ro
+      # The file must hold exactly the value APP_SECRET had (one trailing newline
+      # is ignored), or stored printer access codes can't be decrypted.
       # COOKIE_SECURE: "true"   # when served over HTTPS (reverse proxy)
       # TRUST_PROXY: "true"     # when behind a reverse proxy
       # TLS_CERT_FILE: /certs/fullchain.pem   # or terminate HTTPS here

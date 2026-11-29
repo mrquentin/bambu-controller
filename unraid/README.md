@@ -22,7 +22,7 @@ a self-hosted web app to monitor and control Bambu Lab 3D printers in LAN Only M
    `https://raw.githubusercontent.com/mrquentin/bambu-controller/main/unraid/bambu-controller.xml`
    — or add `https://github.com/mrquentin/bambu-controller` under *Docker → Template repositories*
    and pick *bambu-controller* from the list.
-3. Set **APP_SECRET** (see below) and click **Apply**.
+3. Set **APP_SECRET** (see below), or **APP_SECRET_FILE** if the secret comes from a file, and click **Apply**.
 
 Before the first start, if `/mnt/user/appdata/bambu-controller` already exists with another owner:
 
@@ -39,7 +39,8 @@ they are discovered automatically.
 | Name | Type | Target | Default | Shown | Description |
 |---|---|---|---|---|---|
 | Appdata | Path | `/data` | `/mnt/user/appdata/bambu-controller` | always | Database (accounts, printers, audit log). Must be writable by `99:100`. |
-| APP_SECRET | Variable (masked) | `APP_SECRET` | — (**required**) | always | Encrypts printer access codes at rest. 16+ chars, e.g. `openssl rand -base64 32`. **Keep a copy.** |
+| APP_SECRET | Variable (masked) | `APP_SECRET` | — (**required** unless `APP_SECRET_FILE` is set) | always | Encrypts printer access codes at rest. 16+ chars, e.g. `openssl rand -base64 32`. **Keep a copy.** |
+| APP_SECRET_FILE | Variable | `APP_SECRET_FILE` | — | advanced | Path *inside the container* to a file holding the secret instead (e.g. `/run/secrets/APP_SECRET`, written by Infisical or another secrets agent). Leave `APP_SECRET` blank when using it, and add a read-only Path mapping for the file. |
 | Web UI port | Variable | `PORT` | `8080` | always | Listening port (host networking — change it here if 8080 is taken). |
 | Secure cookies (HTTPS) | Variable | `COOKIE_SECURE` | `false` | advanced | `true` when served over HTTPS via a reverse proxy. Enables Secure cookies and HSTS. |
 | Trust reverse proxy | Variable | `TRUST_PROXY` | `false` | advanced | `true` behind a reverse proxy so rate limiting / audit log see real client IPs. |
@@ -49,6 +50,11 @@ they are discovered automatically.
 | Push notification contact | Variable | `VAPID_SUBJECT` | project URL | advanced | `mailto:` or `https:` contact for browser push services. |
 | Audit log retention (days) | Variable | `AUDIT_RETENTION_DAYS` | `90` | advanced | How long security events are kept. |
 | Log level | Variable | `LOG_LEVEL` | `info` | advanced | `info`, `warn`, `error` or `debug`. |
+
+**Switching from `APP_SECRET` to `APP_SECRET_FILE`:** the file must contain exactly the same
+value, or stored printer access codes can't be decrypted. One trailing newline is ignored; any
+other character (spaces included) counts. The container refuses to start if the file is missing,
+empty or unreadable, rather than switching to a new key.
 
 The template also applies container hardening through *Extra Parameters*:
 `--user 99:100 --read-only --tmpfs /tmp:size=64m --cap-drop=ALL --security-opt no-new-privileges:true --pids-limit 256 --memory 1g`.

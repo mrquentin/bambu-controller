@@ -42,7 +42,7 @@ infrastructure, monitoring, incident response), verified against a real Bambu La
 |----|-------------|----------|
 | V1, V2 | Upgraded to `@fastify/static@10.1.11`, `basic-ftp@6.2.6` (+ `@fastify/multipart@10.1.9`); all deps pinned to exact versions | `npm audit`: 0 vulnerabilities |
 | V3 | All four TLS clients (MQTT, FTPS, camera socket, ffmpeg RTSPS) verify the chain against the Bambu "BBL CA" (extracted from LanBu, valid to 2032) and require certificate CN = printer serial. Per-printer opt-out for models with a different CA (default on) | Real X1C connects on all services; wrong serial → "Printer certificate is for … expected …" |
-| V4 | AES-256-GCM encryption at rest (`APP_SECRET` or generated `data/secret.key`, 0600); existing rows migrated automatically | DB shows `enc:v1:…`; printer still connects after restart |
+| V4 | AES-256-GCM encryption at rest (`APP_SECRET` / `APP_SECRET_FILE` or generated `data/secret.key`, 0600); existing rows migrated automatically | DB shows `enc:v1:…`; printer still connects after restart |
 | V5 | Strict CSP (`script-src 'self'`, no inline scripts, `frame-ancestors 'none'`, …), COOP/CORP, Permissions-Policy, no-referrer, HSTS when HTTPS; headers set on the raw response so streams get them; `Cache-Control: no-store` on API | Headers present on `/`, API and media stream responses |
 | V6 | Global API rate limit (600/min/IP), 10/min on credential endpoints; per-IP exponential lockout + per-account lockout (5 failures → 15 min), tracked for unknown names too (no user enumeration) | 6th attempt → 429 even with the right password |
 | V7 | ≥10 chars with 3 of 4 classes or a 16+ char passphrase; common passwords and username-containing passwords rejected | Policy cases tested |

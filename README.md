@@ -130,6 +130,7 @@ GitHub Release, then builds, scans, pushes and attests the image. Repository pol
 | `PORT` / `HOST` | `8080` / `0.0.0.0` | listen address |
 | `DATA_DIR` | `./data` | SQLite database location |
 | `APP_SECRET` | *(generated `data/secret.key`)* | key for encrypting printer access codes at rest (16+ chars) |
+| `APP_SECRET_FILE` | — | path to a file holding `APP_SECRET` instead (Docker secrets, Infisical agent…); mutually exclusive with `APP_SECRET` |
 | `TLS_CERT_FILE` / `TLS_KEY_FILE` | — | serve HTTPS directly (enables secure cookies + HSTS) |
 | `COOKIE_SECURE` | `false` | set `true` when HTTPS is terminated by a reverse proxy |
 | `TRUST_PROXY` | `false` | set `true` behind a reverse proxy (correct client IPs) |
@@ -140,6 +141,23 @@ GitHub Release, then builds, scans, pushes and attests the image. Repository pol
 | `AUDIT_RETENTION_DAYS` | `90` | how long the security log is kept |
 | `FFMPEG_PATH` | `ffmpeg` | ffmpeg binary for RTSPS cameras / AVI playback |
 | `VAPID_SUBJECT` | `https://github.com/mrquentin/bambu-controller` | contact sent to browser push services (`mailto:you@example.com` or an `https:` URL) |
+
+#### Secrets from files (`APP_SECRET_FILE`)
+
+Instead of passing `APP_SECRET` in the environment, point `APP_SECRET_FILE` at a file that holds
+it, e.g. a Docker secret or a file written by a secrets agent (Infisical, Vault…) and mounted
+read-only: `APP_SECRET_FILE=/run/secrets/APP_SECRET`.
+
+- The file is read as UTF-8 and used as is, except for **one** trailing newline (`\n` or `\r\n`),
+  which is removed. Other whitespace is part of the secret.
+- Setting both `APP_SECRET` and `APP_SECRET_FILE` is an error. A blank variable counts as unset.
+- A missing, unreadable, empty or oversized (> 64 KB) file stops startup with an error naming
+  the variable and the path (never the contents). The app does **not** fall back to
+  `data/secret.key` in that case, since that would silently switch to another key.
+
+> **Migrating from `APP_SECRET` to `APP_SECRET_FILE`:** the file must contain exactly the same
+> value, or stored printer access codes can't be decrypted. Write it without extra characters
+> (`printf '%s' "$APP_SECRET" > secret`); a single trailing newline is fine.
 
 ## Security
 

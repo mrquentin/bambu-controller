@@ -18,10 +18,52 @@ function optional(name: string): string | null {
   return env[name]?.trim() || null;
 }
 
-/** Used as is (not trimmed): it derives an encryption key. */
+/** Secret files are a few bytes; refuse to read anything bigger by mistake. */
+const SECRET_FILE_MAX_BYTES = 64 * 1024;
+
+/**
+ * Reads `${name}_FILE` (Docker secrets / Infisical agent style). Only one
+ * trailing newline is removed (most tools add one): any other whitespace is
+ * part of the secret, exactly as with the plain variable.
+ *
+ * Every failure throws so startup stops: falling back to data/secret.key
+ * would silently switch to another key. Errors name the variable and the path,
+ * never the contents.
+ */
+function readSecretFile(fileVar: string, file: string): string {
+  let raw: string;
+  try {
+    const stat = fs.statSync(file);
+    if (!stat.isFile()) throw new Error(`${fileVar}: ${file} is not a regular file`);
+    if (stat.size > SECRET_FILE_MAX_BYTES) {
+      throw new Error(`${fileVar}: ${file} is larger than ${SECRET_FILE_MAX_BYTES} bytes`);
+    }
+    raw = fs.readFileSync(file, 'utf8');
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith(`${fileVar}:`)) throw err;
+    const code = (err as NodeJS.ErrnoException).code ?? 'read error';
+    throw new Error(`${fileVar}: cannot read ${file} (${code})`);
+  }
+  const value = raw.replace(/\r?\n$/, '');
+  // Unlike a blank variable (Unraid passes blank template fields), a blank file
+  // is never intentional: most likely the secret agent failed to write it.
+  if (!value.trim()) throw new Error(`${fileVar}: ${file} is empty`);
+  return value;
+}
+
+/**
+ * `${name}` or `${name}_FILE` (path to a file holding the value). Used as is
+ * (not trimmed): it derives an encryption key. Blank values count as unset.
+ */
 function secret(name: string, minLength: number): string | null {
-  const value = env[name]?.trim() ? env[name]! : null;
-  if (value !== null && value.length < minLength) throw new Error(`${name} must be at least ${minLength} characters`);
+  const fileVar = `${name}_FILE`;
+  const direct = env[name]?.trim() ? env[name]! : null;
+  const file = env[fileVar]?.trim() || null;
+  if (direct !== null && file !== null) throw new Error(`${name} and ${fileVar} are mutually exclusive`);
+  const value = file !== null ? readSecretFile(fileVar, file) : direct;
+  if (value !== null && value.length < minLength) {
+    throw new Error(`${name} must be at least ${minLength} characters${file !== null ? ` (read from ${fileVar})` : ''}`);
+  }
   return value;
 }
 
@@ -57,7 +99,7 @@ export const config = {
   /** Release version: CI injects APP_VERSION (from semantic-release) into the Docker image. */
   version: str('APP_VERSION', '') || packageVersion(),
   logLevel: str('LOG_LEVEL', 'info'),
-  /** Encryption key material for stored secrets; null = generate data/secret.key. */
+  /** Encryption key material for stored secrets (APP_SECRET or APP_SECRET_FILE); null = generate data/secret.key. */
   appSecret: secret('APP_SECRET', 16),
   /** ffmpeg is only needed for RTSPS cameras (X1 / H2 / P2S series). */
   ffmpegPath: str('FFMPEG_PATH', 'ffmpeg'),
