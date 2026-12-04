@@ -1,7 +1,6 @@
 <script lang="ts">
   import type { RemoteFile } from '../../../shared/api.ts';
   import { PROJECT_FILE, joinPath, mediaOf } from '../../../shared/files.ts';
-  import { PLATE, type PrintRequest } from '../../../shared/forms.ts';
   import { api } from '../lib/api';
   import { formatBytes } from '../lib/bambu';
   import { toast, toastError } from '../lib/toast.svelte';
@@ -9,7 +8,7 @@
   import { confirmAction } from '../lib/confirm.svelte';
   import { can } from '../lib/session.svelte';
   import MediaViewer from './MediaViewer.svelte';
-  import Trans from './Trans.svelte';
+  import PrintDialog from './PrintDialog.svelte';
 
   let { printerId, online }: { printerId: number; online: boolean } = $props();
 
@@ -21,7 +20,6 @@
   let error = $state<string | null>(null);
   let uploading = $state(false);
   let printTarget = $state<string | null>(null);
-  let opts = $state<Omit<PrintRequest, 'path'>>({ plate: 1, bedLeveling: true, timelapse: false, useAms: true, flowCali: true, vibrationCali: false });
 
   const mediaFiles = $derived((files ?? []).filter((f) => !f.isDirectory && mediaOf(f.name)).map((f) => f.name));
   let viewerIndex = $state<number | null>(null);
@@ -96,16 +94,6 @@
     }
   }
 
-  async function startPrint() {
-    if (!printTarget) return;
-    try {
-      await api(`/api/printers/${printerId}/print`, { body: { path: printTarget, ...opts } satisfies PrintRequest });
-      toast(t('files.printStarted'), 'success');
-      printTarget = null;
-    } catch (err) {
-      toastError(err);
-    }
-  }
 </script>
 
 <section class="card stack">
@@ -192,33 +180,8 @@
   <MediaViewer {printerId} dir={path} items={mediaFiles} bind:index={viewerIndex} onClose={() => (viewerIndex = null)} />
 {/if}
 
-<svelte:window onkeydown={(e) => e.key === 'Escape' && printTarget && (printTarget = null)} />
-
 {#if printTarget}
-  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="modal-backdrop" onclick={(e) => e.target === e.currentTarget && (printTarget = null)}>
-    <div class="modal stack" role="dialog" aria-modal="true" aria-labelledby="print-title">
-      <h2 id="print-title">{t('files.startPrint')}</h2>
-      <code class="small">{printTarget}</code>
-      <label class="field">
-        {t('files.plate')}
-        <input type="number" min={PLATE.min} max={PLATE.max} bind:value={opts.plate} />
-      </label>
-      <label class="row"><input type="checkbox" bind:checked={opts.useAms} /> {t('files.useAms')}</label>
-      <label class="row"><input type="checkbox" bind:checked={opts.bedLeveling} /> {t('files.bedLeveling')}</label>
-      <label class="row"><input type="checkbox" bind:checked={opts.flowCali} /> {t('files.flowCali')}</label>
-      <label class="row"><input type="checkbox" bind:checked={opts.vibrationCali} /> {t('files.vibrationCali')}</label>
-      <label class="row"><input type="checkbox" bind:checked={opts.timelapse} /> {t('files.timelapse')}</label>
-      <p class="muted small" style="margin:0">
-        <Trans key="files.printHint">{#snippet ext()}<code>.gcode.3mf</code>{/snippet}</Trans>
-      </p>
-      <div class="row">
-        <span class="spacer"></span>
-        <button onclick={() => (printTarget = null)}>{t('common.cancel')}</button>
-        <button class="primary" onclick={startPrint}>{t('files.startPrint')}</button>
-      </div>
-    </div>
-  </div>
+  <PrintDialog {printerId} path={printTarget} onClose={() => (printTarget = null)} />
 {/if}
 
 <style>

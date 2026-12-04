@@ -17,8 +17,14 @@ no cloud, no account, just your printers.
 - 🧵 AMS units and trays (color, type, remaining, humidity), load / unload
 - ⚠ HMS health alerts with lookup links
 - 📁 Storage browser over FTPS: upload, download, delete, start a print from a `.3mf`
+- 🖼 Print preview: plate thumbnails and picker, slicer time / filament estimates, AMS slot
+  mapping, a warning when the file was sliced for another model or nozzle, estimated cost
 - 📊 Print history and statistics per printer and overall: every job with its outcome,
-  duration (pauses excluded) and layers; success rate and total print time
+  duration (pauses excluded), layers, filament used and cost; success rate and total print time
+- 🧶 Filament inventory: spools (brand, material, color, weight left, price) assigned to AMS
+  trays, Bambu RFID spools followed from tray to tray, usage subtracted at the end of each job
+- 💶 Job costs: filament (per spool or per kg) and energy (printer power draw × kWh price)
+- 🎞 Timelapse gallery across printers, each video linked to the print it recorded
 - ⊘ Skip objects of a running print: tap parts on the plate image or pick them from a list
 - ⌨ G-code console and command log, firmware info, raw status JSON
 - 🔔 Push notifications (browser / installed app) when a print finishes, fails, pauses or raises an HMS alert,
@@ -348,7 +354,7 @@ one transaction. Start the app with `DATABASE_URL` set; the SQLite file is left 
 ### Backup and restore
 
 Settings → **Backup** (admins) downloads one file with the printers (access codes included),
-users (password hashes, roles, email addresses), API tokens, print history, notification channels and the devices subscribed to
+users (password hashes, roles, email addresses), API tokens, print history, filament spools, cost settings, notification channels and the devices subscribed to
 notifications (with the server's push key, so they keep working). It doesn't include sessions,
 pending invitation / reset links, the security log, or environment settings (`APP_SECRET`,
 SMTP, …).

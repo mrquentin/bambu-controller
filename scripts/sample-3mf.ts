@@ -121,13 +121,22 @@ export function sampleSliceInfo() {
   </header>
   <plate>
     <metadata key="index" value="1"/>
+    <metadata key="printer_model_id" value="C12"/>
+    <metadata key="nozzle_diameters" value="0.4"/>
     <metadata key="prediction" value="5400"/>
+    <metadata key="weight" value="9.60"/>
 ${objects}
-    <filament id="1" type="PLA" color="#FFFFFF" used_m="3.2" used_g="9.6" />
+    <filament id="1" tray_info_idx="GFA00" type="PLA" color="#FFFFFF" used_m="3.2" used_g="9.6" />
   </plate>
   <plate>
     <metadata key="index" value="2"/>
+    <metadata key="printer_model_id" value="C12"/>
+    <metadata key="nozzle_diameters" value="0.4"/>
+    <metadata key="prediction" value="3600"/>
+    <metadata key="weight" value="30"/>
     <object identify_id="1201" name="Other plate part" skipped="false" />
+    <filament id="1" type="PLA" color="#000000FF" used_m="6.6" used_g="20" />
+    <filament id="3" type="PETG" color="#d02020" used_m="3.3" used_g="10" />
   </plate>
 </config>
 `;

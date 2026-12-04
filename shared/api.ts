@@ -424,6 +424,31 @@ export interface PrintJob {
   pausedMs: number;
   /** Time spent printing (excluding pauses); for open jobs, up to now. */
   durationMs: number;
+  /** The project's plate, and the slicer's time estimate (seconds), when its file was read. */
+  plate: number | null;
+  estimatedS: number | null;
+  /** Grams used, filament and energy costs: set when the job ends (null when unknown). */
+  usedG: number | null;
+  filamentCost: number | null;
+  energyKwh: number | null;
+  energyCost: number | null;
+  /** Path of the job's timelapse on the printer's storage. */
+  timelapse: string | null;
+  filaments: JobFilament[];
+}
+
+/** Filament of one slicer slot of a job. */
+export interface JobFilament {
+  slot: number;
+  material: string | null;
+  color: string | null;
+  plannedG: number;
+  /** null until the job ends. */
+  usedG: number | null;
+  tray: number | null;
+  spoolId: number | null;
+  spoolName: string | null;
+  cost: number | null;
 }
 
 export interface JobPage {
@@ -441,6 +466,11 @@ export interface JobStats {
   successRate: number | null;
   /** Printing time of ended jobs, pauses excluded. */
   printTimeMs: number;
+  /** Filament used by ended jobs (grams), and costs where known. */
+  usedG: number;
+  filamentCost: number;
+  energyKwh: number;
+  energyCost: number;
 }
 
 export interface HistoryStats extends JobStats {
@@ -530,4 +560,142 @@ export interface IntegrationsStatus {
     /** Path of the Prometheus endpoint (also under /api/v1). */
     path: string;
   };
+}
+
+// ---------------------------------------------------------------- filament, costs, projects, timelapses
+
+/** Prices used for job costs (Settings → Costs), in `currency`. */
+export interface CostSettings {
+  /** ISO 4217 code, e.g. EUR. */
+  currency: string;
+  /** Filament price per kg for spools without a price of their own. */
+  filamentPerKg: number | null;
+  /** Electricity price per kWh. */
+  energyPerKwh: number | null;
+}
+
+export interface PrinterPower {
+  id: number;
+  name: string;
+  model: string;
+  /** Average power draw while printing (watts). */
+  powerW: number | null;
+}
+
+/** GET /api/costs. */
+export interface CostsInfo extends CostSettings {
+  printers: PrinterPower[];
+}
+
+/** PUT /api/costs (admins). */
+export interface CostsRequest extends CostSettings {
+  printers: { id: number; powerW: number | null }[];
+}
+
+export interface Spool {
+  id: number;
+  name: string | null;
+  brand: string | null;
+  material: string;
+  /** #RRGGBB */
+  color: string;
+  /** Net filament weight of a full spool. */
+  weightG: number;
+  remainingG: number;
+  /** What the spool cost, in the cost settings' currency. */
+  price: number | null;
+  /** Where it is loaded: a printer and its tray (see `trayId`), or nowhere. */
+  printerId: number | null;
+  printerName: string | null;
+  tray: number | null;
+  /** RFID tag of a Bambu spool, learned when it was assigned to a tray that reported it. */
+  tagUid: string | null;
+  notes: string | null;
+  createdAt: number;
+  lastUsedAt: number | null;
+  /** Used up or put away: hidden from the active list. */
+  archivedAt: number | null;
+}
+
+/** Body of POST /api/spools and PUT /api/spools/:id. */
+export interface SpoolRequest {
+  name: string | null;
+  brand: string | null;
+  material: string;
+  color: string;
+  weightG: number;
+  remainingG: number;
+  price: number | null;
+  notes: string | null;
+  archived: boolean;
+}
+
+/** Body of PUT /api/spools/:id/location: null printer = unload. */
+export interface SpoolLocation {
+  printerId: number | null;
+  tray: number | null;
+}
+
+/** A filament holder of a printer: an AMS tray or the external spool (254). */
+export interface PrinterTray {
+  tray: number;
+  /** "AMS 1 · 2", "AMS HT 1", "External". */
+  label: string;
+  /** What the printer reports in it (null: empty or unknown). */
+  material: string | null;
+  color: string | null;
+  remainPercent: number | null;
+  /** The spool assigned to it in the inventory. */
+  spool: Pick<Spool, 'id' | 'name' | 'brand' | 'material' | 'color' | 'remainingG' | 'weightG'> & { pricePerG: number | null } | null;
+}
+
+/** GET /api/filament/trays: every printer's trays, for assigning spools. */
+export interface PrinterTrays {
+  printerId: number;
+  printerName: string;
+  online: boolean;
+  trays: PrinterTray[];
+}
+
+/** One slicer filament of a plate. */
+export interface ProjectFilament {
+  /** Slicer filament number (1-based): the index in ams_mapping. */
+  slot: number;
+  material: string | null;
+  color: string | null;
+  usedG: number;
+  usedM: number | null;
+}
+
+export interface ProjectPlate {
+  index: number;
+  /** Slicer estimate, seconds. */
+  predictionS: number | null;
+  weightG: number | null;
+  /** Model the plate was sliced for (name, or the raw code when unknown). */
+  printerModel: string | null;
+  nozzleDiameter: number | null;
+  objects: number;
+  filaments: ProjectFilament[];
+  thumbnail: boolean;
+}
+
+/** GET /api/printers/:id/files/project: what printing a project file involves. */
+export interface ProjectPreview {
+  path: string;
+  plates: ProjectPlate[];
+  printer: { model: string; nozzleDiameter: number | null; powerW: number | null };
+  trays: PrinterTray[];
+  costs: CostSettings;
+}
+
+export interface Timelapse {
+  name: string;
+  path: string;
+  size: number;
+  modifiedAt: string | null;
+  /** Path of its thumbnail (X1 series), if the printer made one. */
+  thumbnail: string | null;
+  /** The history entry it was recorded for. */
+  job: { id: number; task: string | null; status: JobStatus; startedAt: number } | null;
 }

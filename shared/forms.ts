@@ -3,7 +3,7 @@
  * validates request bodies against them, the UI gives its inputs the same
  * bounds so the user hears about a problem before submitting.
  */
-import type { ChannelType } from './api.ts';
+import type { ChannelType, CostSettings } from './api.ts';
 import type { CameraSetting } from './printer.ts';
 
 export const ACCOUNT = {
@@ -136,3 +136,42 @@ export const CHANNEL = {
     ],
   } satisfies Record<ChannelType, readonly ChannelField[]>,
 };
+
+/** Filament spools (see server/spools.ts). */
+export const SPOOL = {
+  name: { maxLength: 64 },
+  brand: { maxLength: 64 },
+  material: { maxLength: 32 },
+  notes: { maxLength: 500 },
+  /** Grams. */
+  weight: { min: 1, max: 100_000 },
+  price: { min: 0, max: 100_000 },
+  maxSpools: 1000,
+};
+
+export const COLOR_PATTERN = /^#[0-9A-Fa-f]{6}$/;
+
+/** Materials offered in the spool form (anything else can be typed). */
+export const MATERIALS = ['PLA', 'PETG', 'ABS', 'ASA', 'TPU', 'PA', 'PC', 'PVA', 'PLA-CF', 'PETG-CF', 'PA-CF', 'HIPS'] as const;
+
+/** Cost settings (Settings → Costs). */
+export const COSTS = {
+  currency: /^[A-Z]{3}$/,
+  price: { min: 0, max: 100_000 },
+  power: { min: 0, max: 10_000 },
+};
+
+const priceOrNull = (v: unknown) =>
+  v === null || (typeof v === 'number' && Number.isFinite(v) && v >= COSTS.price.min && v <= COSTS.price.max);
+
+export function validCostSettings(v: unknown): v is CostSettings {
+  if (typeof v !== 'object' || v === null || Array.isArray(v)) return false;
+  const c = v as Record<string, unknown>;
+  return (
+    Object.keys(c).every((k) => ['currency', 'filamentPerKg', 'energyPerKwh'].includes(k)) &&
+    typeof c.currency === 'string' &&
+    COSTS.currency.test(c.currency) &&
+    priceOrNull(c.filamentPerKg) &&
+    priceOrNull(c.energyPerKwh)
+  );
+}

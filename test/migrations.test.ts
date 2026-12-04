@@ -338,6 +338,35 @@ test('version 6: sessions get a sign-in method; passkeys, OIDC links and their p
   assert.equal((db.prepare('SELECT COUNT(*) AS n FROM app_settings').get() as { n: number }).n, 1);
 });
 
+test('version 8: spools and job filaments; existing jobs and printers gain empty usage and cost columns', async () => {
+  const { db } = tempDb();
+  assert.equal(await migrate(db, {}, migrations.filter((m) => m.version <= 7)), 7);
+  db.prepare(`INSERT INTO printers (id, name, model, serial, ip, access_code, created_at) VALUES (1, 'P1S', 'P1S', 'S1', '1.2.3.4', 'x', 0)`).run();
+  db.prepare(`INSERT INTO print_jobs (id, printer_id, printer_name, task, status, started_at, updated_at) VALUES (1, 1, 'P1S', 'Benchy', 'finished', 0, 0)`).run();
+  assert.equal(await migrate(db, {}, migrations.filter((m) => m.version <= 8)), 8);
+
+  assert.deepEqual({ ...db.prepare('SELECT power_w FROM printers').get() }, { power_w: null });
+  assert.deepEqual(
+    { ...db.prepare('SELECT file_path, plate, estimated_s, used_g, filament_cost, energy_kwh, energy_cost, timelapse FROM print_jobs').get() },
+    { file_path: null, plate: null, estimated_s: null, used_g: null, filament_cost: null, energy_kwh: null, energy_cost: null, timelapse: null },
+  );
+  const spool = db.prepare(`INSERT INTO spools (material, color, weight_g, remaining_g, printer_id, tray, tag_uid, created_at) VALUES ('PLA', '#000000', 1000, 812.5, 1, 0, ?, 0) RETURNING id`);
+  const { id } = spool.get('AA') as { id: number };
+  assert.throws(() => spool.get('AA'), /UNIQUE/);
+  db.prepare(`INSERT INTO job_filaments (job_id, slot, planned_g, spool_id) VALUES (1, 1, 12.5, ?)`).run(id);
+  assert.throws(() => db.prepare(`INSERT INTO job_filaments (job_id, slot, planned_g) VALUES (1, 1, 3)`).run(), /UNIQUE/);
+  assert.deepEqual({ ...db.prepare('SELECT remaining_g FROM spools').get() }, { remaining_g: 812.5 });
+
+  db.exec('PRAGMA foreign_keys = ON');
+  // A removed printer leaves its spools unassigned; a removed spool leaves job usage without it; jobs take their usage along.
+  db.prepare('DELETE FROM printers WHERE id = 1').run();
+  assert.deepEqual({ ...db.prepare('SELECT printer_id FROM spools').get() }, { printer_id: null });
+  db.prepare('DELETE FROM spools').run();
+  assert.deepEqual({ ...db.prepare('SELECT spool_id FROM job_filaments').get() }, { spool_id: null });
+  db.prepare('DELETE FROM print_jobs').run();
+  assert.equal((db.prepare('SELECT COUNT(*) AS n FROM job_filaments').get() as { n: number }).n, 0);
+});
+
 test('a database newer than the code is refused', async () => {
   const { db } = tempDb();
   await migrate(db);

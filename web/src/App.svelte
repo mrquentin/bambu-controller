@@ -15,6 +15,11 @@
   import EditPrinter from './pages/EditPrinter.svelte';
   import Settings from './pages/Settings.svelte';
   import History from './pages/History.svelte';
+  import Filament from './pages/Filament.svelte';
+  import Timelapses from './pages/Timelapses.svelte';
+  import Dock from './components/Dock.svelte';
+  import Icon from './components/Icon.svelte';
+  import { dock, toggleDock } from './lib/dock.svelte';
   import AccountMenu from './components/AccountMenu.svelte';
   import AccountLink from './pages/AccountLink.svelte';
   import { can, session } from './lib/session.svelte';
@@ -89,6 +94,8 @@
     if (route.path === '/users') navigate('/settings/users');
   });
 
+  let topbarHeight = $state(53);
+
   async function linkUsed() {
     await refreshAuth();
     navigate('/');
@@ -159,32 +166,50 @@
   <div class="corner"><ThemeSwitcher /></div>
   <RequireTwoFactor user={auth.user} onLogout={logout} />
 {:else}
-  <nav class="topbar">
+  <nav class="topbar" bind:offsetHeight={topbarHeight}>
     <a class="brand" href="#/" aria-label="Bambu Controller">
       <img src="/favicon.svg" alt="" width="28" height="28" />
       <span class="brand-name">Bambu Controller</span>
     </a>
     <span class="spacer"></span>
     <ThemeSwitcher />
-    <a class="btn small nav-history" href="#/history">{t('nav.history')}</a>
     <AccountMenu user={auth.user} proxy={auth.proxy} onLogout={logout} />
+    <button
+      class="dock-toggle ghost"
+      onclick={toggleDock}
+      aria-controls="dock"
+      aria-expanded={dock.expanded || dock.drawer}
+      title={t('dock.toggle')}
+      aria-label={t('dock.toggle')}
+    >
+      <Icon name="dock" />
+    </button>
   </nav>
 
-  {#if route.path === '/'}
-    <Printers />
-  {:else if route.path === '/add' && can('admin')}
-    <AddPrinter />
-  {:else if settings}
-    <Settings section={settings.section} user={auth.user} />
-  {:else if route.path === '/history'}
-    <History />
-  {:else if edit && can('admin')}
-    {#key edit.id}<EditPrinter id={Number(edit.id)} />{/key}
-  {:else if detail}
-    {#key detail.id}<PrinterDetail id={detail.id} tab={detail.tab} />{/key}
-  {:else}
-    <div class="empty">{t('app.notFound')} <a href="#/">{t('app.backToPrinters')}</a></div>
-  {/if}
+  <div class="shell" style="--topbar-height: {topbarHeight}px">
+    <main class="main">
+      {#if route.path === '/'}
+        <Printers />
+      {:else if route.path === '/add' && can('admin')}
+        <AddPrinter />
+      {:else if settings}
+        <Settings section={settings.section} user={auth.user} />
+      {:else if route.path === '/history'}
+        <History />
+      {:else if route.path === '/filament'}
+        <Filament />
+      {:else if route.path === '/timelapses'}
+        <Timelapses />
+      {:else if edit && can('admin')}
+        {#key edit.id}<EditPrinter id={Number(edit.id)} />{/key}
+      {:else if detail}
+        {#key detail.id}<PrinterDetail id={detail.id} tab={detail.tab} />{/key}
+      {:else}
+        <div class="empty">{t('app.notFound')} <a href="#/">{t('app.backToPrinters')}</a></div>
+      {/if}
+    </main>
+    <Dock />
+  </div>
 {/if}
 
 <div class="toasts">
@@ -201,10 +226,19 @@
     top: 12px;
     right: 12px;
   }
-  /* No room in the top bar on phones: the printer list links to it instead. */
-  @media (max-width: 480px) {
-    .nav-history {
-      display: none;
-    }
+  .shell {
+    display: flex;
+    align-items: flex-start;
+  }
+  .main {
+    flex: 1;
+    min-width: 0;
+  }
+  .dock-toggle {
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    display: inline-grid;
+    place-items: center;
   }
 </style>

@@ -62,3 +62,11 @@ export function objectId(v: unknown): number | null {
 export function skippedIds(state: Record<string, any>): number[] {
   return Array.isArray(state.s_obj) ? state.s_obj.map(objectId).filter((n): n is number => n !== null) : [];
 }
+
+/** A tray's short name as Bambu Studio writes it: A1…D4 (AMS unit, slot), HT1… (AMS HT), Ext (external spool). */
+export function trayLabel(tray: number): string {
+  if (tray === EXTERNAL_TRAY) return 'Ext';
+  if (tray >= 128 && tray < EXTERNAL_TRAY) return `HT${tray - 127}`;
+  const unit = Math.floor(tray / 4);
+  return `${'ABCDEFGH'[unit] ?? `#${unit + 1}-`}${(tray % 4) + 1}`;
+}

@@ -19,9 +19,25 @@ export interface JobObject {
   name: string;
 }
 
+export interface SlicedFilament {
+  /** Slicer filament number (1-based). */
+  slot: number;
+  material: string | null;
+  /** #RRGGBB, or null. */
+  color: string | null;
+  usedG: number;
+  usedM: number | null;
+}
+
 export interface SlicedPlate {
   index: number;
   objects: JobObject[];
+  /** Slicer estimate in seconds, total filament weight, and what it was sliced for. */
+  predictionS: number | null;
+  weightG: number | null;
+  printerModelId: string | null;
+  nozzleDiameter: number | null;
+  filaments: SlicedFilament[];
 }
 
 /** Where to look for the job's files on the printer (FTPS in production, fakes in tests). */
@@ -66,6 +82,20 @@ function attributes(tag: string): Record<string, string> {
 }
 
 
+/** A finite number >= 0, or null. */
+function positive(v: string | undefined): number | null {
+  const n = Number(v);
+  return v !== undefined && v.trim() !== '' && Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+const text = (v: string | undefined, max: number) => (v?.trim() ? v.trim().slice(0, max) : null);
+
+/** "#RRGGBB" or "#RRGGBBAA" → "#RRGGBB" (upper case). */
+export function hexColor(v: unknown): string | null {
+  const m = /^#?([0-9a-f]{6})(?:[0-9a-f]{2})?$/i.exec(typeof v === 'string' ? v.trim() : '');
+  return m ? `#${m[1].toUpperCase()}` : null;
+}
+
 /** Parse `Metadata/slice_info.config` (Bambu Studio / OrcaSlicer). */
 export function parseSliceInfo(xml: string): SlicedPlate[] {
   const plates: SlicedPlate[] = [];
@@ -77,11 +107,12 @@ export function parseSliceInfo(xml: string): SlicedPlate[] {
   }
   for (const m of body.matchAll(/<plate\b[^>]*>([\s\S]*?)<\/plate>/g)) {
     const inner = m[1];
-    let index = NaN;
-    for (const meta of inner.matchAll(/<metadata\b([^>]*?)\/?>/g)) {
-      const a = attributes(meta[1]);
-      if (a.key === 'index') index = Number(a.value);
+    const meta = new Map<string, string>();
+    for (const m of inner.matchAll(/<metadata\b([^>]*?)\/?>/g)) {
+      const a = attributes(m[1]);
+      if (a.key && !meta.has(a.key)) meta.set(a.key, a.value ?? '');
     }
+    const index = Number(meta.get('index'));
     const objects: JobObject[] = [];
     const seen = new Set<number>();
     for (const obj of inner.matchAll(/<object\b([^>]*?)\/?>/g)) {
@@ -91,7 +122,32 @@ export function parseSliceInfo(xml: string): SlicedPlate[] {
       seen.add(id);
       objects.push({ id, name: (a.name ?? '').trim().slice(0, 200) || `Object ${id}` });
     }
-    plates.push({ index: Number.isInteger(index) && index > 0 ? index : plates.length + 1, objects });
+    const filaments: SlicedFilament[] = [];
+    for (const f of inner.matchAll(/<filament\b([^>]*?)\/?>/g)) {
+      const a = attributes(f[1]);
+      const slot = Number(a.id);
+      if (!Number.isInteger(slot) || slot < 1 || slot > 64 || filaments.some((x) => x.slot === slot)) continue;
+      filaments.push({
+        slot,
+        material: text(a.type, 32),
+        color: hexColor(a.color),
+        usedG: positive(a.used_g) ?? 0,
+        usedM: positive(a.used_m),
+      });
+    }
+    filaments.sort((a, b) => a.slot - b.slot);
+    const prediction = positive(meta.get('prediction'));
+    // "0.4" (or "0.4,0.4" on two-nozzle printers: the first one).
+    const nozzle = positive(meta.get('nozzle_diameters')?.split(/[,;\s]/)[0]);
+    plates.push({
+      index: Number.isInteger(index) && index > 0 ? index : plates.length + 1,
+      objects,
+      predictionS: prediction === null ? null : Math.round(prediction),
+      weightG: positive(meta.get('weight')),
+      printerModelId: text(meta.get('printer_model_id'), 32),
+      nozzleDiameter: nozzle !== null && nozzle < 5 ? nozzle : null,
+      filaments,
+    });
   }
   return plates;
 }

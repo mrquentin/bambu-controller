@@ -101,6 +101,27 @@ Commands (`action`, then its fields): `refresh`, `pause`, `resume`, `stop`,
 | POST | `/api/v1/printers/:id/files/upload` | operator | Upload a `.3mf` / `.gcode` (`multipart/form-data`) |
 | DELETE | `/api/v1/printers/:id/files?path=…` | operator | Delete a file |
 | POST | `/api/v1/printers/:id/print` | operator | Start a print from a `.3mf` on the printer (`PrintRequest`) |
+| GET | `/api/v1/printers/:id/files/project?path=…` | viewer | Print preview of a sliced `.3mf`: plates, estimates, filaments, the printer's trays (`ProjectPreview`) |
+| GET | `/api/v1/printers/:id/files/project/thumbnail?path=…&plate=N` | viewer | A plate's thumbnail (PNG) |
+| GET | `/api/v1/printers/:id/timelapses` | viewer | Timelapse videos with the job each was recorded for (`Timelapse[]`); `?refresh=1` skips the 30 s cache |
+
+### Filament and costs
+
+| Method | Path | Role | Description |
+|---|---|---|---|
+| GET | `/api/v1/spools` | viewer | Every spool, active first (`Spool[]`) |
+| POST | `/api/v1/spools` | operator | Add a spool (`SpoolRequest`) |
+| PUT | `/api/v1/spools/:id` | operator | Edit a spool; `archived: true` also takes it out of its printer |
+| PUT | `/api/v1/spools/:id/location` | operator | Put it in a printer's tray (`SpoolLocation`), or `{ printerId: null, tray: null }` to unload it |
+| DELETE | `/api/v1/spools/:id` | operator | Delete a spool (past jobs keep their usage) |
+| GET | `/api/v1/filament/trays` | viewer | Every printer's trays with the spool in each (`PrinterTrays[]`) |
+| GET | `/api/v1/costs` | viewer | Currency, prices and printer power draw (`CostsInfo`) |
+| PUT | `/api/v1/costs` | admin | Change them (`CostsRequest`); applies to jobs that end afterwards |
+
+Trays are numbered like the printer does: AMS unit × 4 + slot (0–15), an AMS HT unit's id
+(128+), 254 for the external spool. Jobs record what they used per slicer filament
+(`PrintJob.filaments`) when they end: the full amount for a finished job, the printed share
+otherwise.
 
 ### History
 
