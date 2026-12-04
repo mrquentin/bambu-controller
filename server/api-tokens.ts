@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { ROLES, type ApiTokenInfo, type CreatedApiToken, type Role, type SessionUser } from '../shared/api.ts';
-import { API_TOKEN } from '../shared/forms.ts';
+import { BEARER_PREFIX } from '../shared/forms.ts';
 import { db } from './db.ts';
 
 /**
@@ -10,10 +10,14 @@ import { db } from './db.ts';
  * read on every request.
  */
 
+/**
+ * Tokens are 256-bit random values, not passwords: a fast hash is enough (a
+ * slow one would only cost time on every request), as for session tokens.
+ */
 const sha256 = (value: string) => crypto.createHash('sha256').update(value).digest('hex');
 
 /** Characters of the token kept to recognize it in lists (prefix + 4). */
-const HINT_LENGTH = API_TOKEN.prefix.length + 4;
+const HINT_LENGTH = BEARER_PREFIX.length + 4;
 
 /** The token used for a request, for auditing. */
 export interface RequestApiToken {
@@ -57,7 +61,7 @@ export function countApiTokens(userId: number): number {
 
 /** The token is returned once; only its hash is stored. */
 export function createApiToken(userId: number, name: string, role: Role, expiresAt: number | null): CreatedApiToken {
-  const token = API_TOKEN.prefix + crypto.randomBytes(32).toString('base64url');
+  const token = BEARER_PREFIX + crypto.randomBytes(32).toString('base64url');
   const result = db
     .prepare('INSERT INTO api_tokens (user_id, name, token_hash, hint, role, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
     .run(userId, name, sha256(token), token.slice(0, HINT_LENGTH), role, Date.now(), expiresAt);
@@ -88,7 +92,7 @@ export function deleteApiToken(id: number): boolean {
  * owner's role; null for an unknown or expired token.
  */
 export function userFromApiToken(token: string, ip: string): { user: SessionUser; token: RequestApiToken } | null {
-  if (!token.startsWith(API_TOKEN.prefix) || token.length > 100) return null;
+  if (!token.startsWith(BEARER_PREFIX) || token.length > 100) return null;
   const row = db
     .prepare(
       `SELECT t.id, t.name, t.role AS token_role, t.expires_at, t.last_used_at, t.last_used_ip,

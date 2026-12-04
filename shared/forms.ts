@@ -30,6 +30,9 @@ export const ACCOUNT_LINK = {
   resetHours: 24,
 };
 
+/** Every API token starts with this, so secret scanners and people can tell what it is. */
+export const BEARER_PREFIX = 'bc_';
+
 /** Personal API tokens (see ApiTokenInfo). */
 export const API_TOKEN = {
   name: { maxLength: 64 },
@@ -38,8 +41,7 @@ export const API_TOKEN = {
   defaultExpiryDays: 90,
   /** Per account. */
   maxPerUser: 25,
-  /** Every token starts with this, so secret scanners and people can tell what it is. */
-  prefix: 'bc_',
+  prefix: BEARER_PREFIX,
 };
 
 export const PRINTER = {
