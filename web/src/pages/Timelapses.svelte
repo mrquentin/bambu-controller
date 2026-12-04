@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import type { PrinterSummary, Timelapse } from '../../../shared/api.ts';
+  import type { LibraryMoveResult, LibraryTimelapse, PrinterSummary, Timelapse } from '../../../shared/api.ts';
   import { printerPage } from '../../../shared/pages.ts';
   import { api } from '../lib/api';
   import { formatBytes } from '../lib/bambu';
@@ -12,7 +12,11 @@
   import Icon from '../components/Icon.svelte';
   import MediaViewer from '../components/MediaViewer.svelte';
 
-  /** Every printer's timelapses, each with the print it was recorded for. */
+  /**
+   * Every printer's timelapses, each with the print it was recorded for: those
+   * still on the printer, and those moved to the library (kept on this server,
+   * shown even while the printer is offline).
+   */
   interface Section {
     printerId: number;
     name: string;
@@ -21,12 +25,30 @@
     error: string | null;
   }
 
-  let sections = $state<Section[] | null>(null);
-  let error = $state<string | null>(null);
-  let filter = $state<number | 'all'>('all');
-  let viewer = $state<{ printerId: number; items: string[]; index: number } | null>(null);
+  /** A video in the gallery: on a printer (`printerId`), or in the library (`printerId` null). */
+  interface Item {
+    printerId: number | null;
+    video: Timelapse;
+  }
 
-  const thumbnailUrl = (printerId: number, path: string) => `/api/printers/${printerId}/timelapses/thumbnail?path=${encodeURIComponent(path)}`;
+  let sections = $state<Section[] | null>(null);
+  let saved = $state<LibraryTimelapse[]>([]);
+  let libraryError = $state<string | null>(null);
+  let error = $state<string | null>(null);
+  let filter = $state<number | 'all' | 'library'>('all');
+  let viewer = $state<{ printerId: number | null; dir: string; items: string[]; index: number } | null>(null);
+  /** Printer videos being moved to the library. */
+  let moving = $state(new Set<string>());
+
+  const thumbnailUrl = (item: Item) =>
+    item.printerId === null
+      ? `/api/library/thumbnail?path=${encodeURIComponent(item.video.thumbnail!)}`
+      : `/api/printers/${item.printerId}/timelapses/thumbnail?path=${encodeURIComponent(item.video.thumbnail!)}`;
+  const downloadUrl = (item: Item) =>
+    item.printerId === null
+      ? `/api/library/download?path=${encodeURIComponent(item.video.path)}`
+      : `/api/printers/${item.printerId}/files/download?path=${encodeURIComponent(item.video.path)}`;
+  const itemKey = (item: Item) => `${item.printerId ?? 'library'}:${item.video.path}`;
   // Thumbnails that failed to load show the placeholder instead of a broken image.
   let failed = $state(new Set<string>());
 
@@ -37,6 +59,15 @@
       section.error = null;
     } catch (err) {
       section.error = (err as Error).message;
+    }
+  }
+
+  async function loadLibrary() {
+    try {
+      saved = await api<LibraryTimelapse[]>('/api/library/timelapses');
+      libraryError = null;
+    } catch (err) {
+      libraryError = (err as Error).message;
     }
   }
 
@@ -53,7 +84,7 @@
       }));
       error = null;
       // One request per printer: a slow one doesn't hold the others back.
-      await Promise.all(sections.map((s) => loadPrinter(s, refresh)));
+      await Promise.all([loadLibrary(), ...sections.map((s) => loadPrinter(s, refresh))]);
     } catch (err) {
       error = (err as Error).message;
     }
@@ -63,40 +94,123 @@
     load();
   });
 
-  const visible = $derived((sections ?? []).filter((s) => filter === 'all' || s.printerId === filter));
-  const count = $derived((sections ?? []).reduce((n, s) => n + (s.videos?.length ?? 0), 0));
+  const byDate = (a: Item, b: Item) =>
+    (b.video.job?.startedAt ?? 0) - (a.video.job?.startedAt ?? 0) || (b.video.modifiedAt ?? '').localeCompare(a.video.modifiedAt ?? '');
 
-  function open(section: Section, video: Timelapse) {
-    const items = (section.videos ?? []).map((v) => v.name);
-    viewer = { printerId: section.printerId, items, index: items.indexOf(video.name) };
+  /** A printer's videos: on the printer, then those of its in the library, newest first. */
+  function itemsOf(section: Section): Item[] {
+    const local = saved.filter((v) => v.printerId === section.printerId).map((video) => ({ printerId: null, video }));
+    const remote = (section.videos ?? []).map((video) => ({ printerId: section.printerId, video }));
+    return [...remote, ...local].sort(byDate);
   }
 
-  async function remove(section: Section, video: Timelapse) {
+  /** Library videos of no known printer (deleted, renamed, or added by hand). */
+  const unmatched = $derived(saved.filter((v) => v.printerId === null || !sections?.some((s) => s.printerId === v.printerId)));
+  const visible = $derived((sections ?? []).filter((s) => filter === 'all' || s.printerId === filter));
+  const count = $derived((sections ?? []).reduce((n, s) => n + (s.videos?.length ?? 0), 0) + saved.length);
+
+  function open(section: Section | null, item: Item) {
+    if (item.printerId === null) {
+      const at = item.video.path.lastIndexOf('/');
+      viewer = { printerId: null, dir: item.video.path.slice(0, at), items: [item.video.name], index: 0 };
+      return;
+    }
+    const items = (section?.videos ?? []).map((v) => v.name);
+    viewer = { printerId: item.printerId, dir: '/timelapse', items, index: items.indexOf(item.video.name) };
+  }
+
+  async function remove(section: Section | null, item: Item) {
     const ok = await confirmAction({
       title: t('timelapses.confirmDeleteTitle'),
-      message: t('files.confirmDelete', { name: video.name }),
+      message: t(item.printerId === null ? 'files.confirmDeleteLibrary' : 'files.confirmDelete', { name: item.video.name }),
       confirmLabel: t('common.delete'),
       danger: true,
     });
     if (!ok) return;
     try {
-      await api(`/api/printers/${section.printerId}/files?path=${encodeURIComponent(video.path)}`, { method: 'DELETE' });
+      const path = encodeURIComponent(item.video.path);
+      if (item.printerId === null) {
+        await api(`/api/library?path=${path}`, { method: 'DELETE' });
+        saved = saved.filter((v) => v.path !== item.video.path);
+      } else {
+        await api(`/api/printers/${item.printerId}/files?path=${path}`, { method: 'DELETE' });
+        if (section) section.videos = (section.videos ?? []).filter((v) => v.path !== item.video.path);
+      }
       toast(t('files.deleted'), 'success');
-      section.videos = (section.videos ?? []).filter((v) => v.path !== video.path);
     } catch (err) {
       toastError(err);
     }
   }
+
+  async function moveToLibrary(section: Section, item: Item) {
+    const key = itemKey(item);
+    moving = new Set(moving).add(key);
+    try {
+      const moved = await api<LibraryMoveResult>(`/api/printers/${section.printerId}/files/move`, { body: { path: item.video.path } });
+      toast(t('files.moved', { path: moved.path }), 'success');
+      section.videos = (section.videos ?? []).filter((v) => v.path !== item.video.path);
+      await loadLibrary();
+    } catch (err) {
+      toastError(err);
+    } finally {
+      moving.delete(key);
+      moving = new Set(moving);
+    }
+  }
 </script>
+
+{#snippet card(section: Section | null, item: Item)}
+  {@const v = item.video}
+  {@const st = v.job ? jobStatusInfo(v.job.status) : null}
+  {@const inLibrary = item.printerId === null}
+  <article class="video">
+    <button class="thumb" onclick={() => open(section, item)} aria-label={t('files.play')}>
+      {#if v.thumbnail && !failed.has(thumbnailUrl(item))}
+        <img src={thumbnailUrl(item)} alt="" loading="lazy" onerror={() => (failed = new Set(failed).add(thumbnailUrl(item)))} />
+      {:else}
+        <span class="placeholder"><Icon name="film" size={36} /></span>
+      {/if}
+      <span class="play">▶</span>
+      <span class="where badge plain" class:saved={inLibrary}>{inLibrary ? t('timelapses.inLibrary') : t('timelapses.onPrinter')}</span>
+    </button>
+    <div class="meta stack">
+      {#if v.job}
+        <b class="ellipsis" title={v.job.task ?? ''}>{v.job.task ?? t('common.untitled')}</b>
+        <span class="row small">
+          <span class="badge tone-{st!.tone}">{st!.label}</span>
+          <span class="muted">{formatDate(v.job.startedAt, { dateStyle: 'medium', timeStyle: 'short' })}</span>
+        </span>
+      {:else}
+        <b class="ellipsis" title={v.name}>{v.name}</b>
+        <span class="muted small">{t('timelapses.unlinked')}</span>
+      {/if}
+      <span class="row small muted">
+        <span>{formatBytes(v.size)}</span>
+        <span class="spacer"></span>
+        {#if !inLibrary && section && can('operator')}
+          {@const busy = moving.has(itemKey(item))}
+          <button class="small" onclick={() => moveToLibrary(section, item)} disabled={busy || !section.online} title={t('files.moveToLibraryHint')}>
+            {busy ? t('files.moving') : t('files.moveToLibrary')}
+          </button>
+        {/if}
+        <a class="btn small" href={downloadUrl(item)} title={t('common.download')} aria-label={t('common.download')}>⬇</a>
+        {#if can('operator')}
+          <button class="small ghost" onclick={() => remove(section, item)} title={t('common.delete')} aria-label={t('common.delete')}>✕</button>
+        {/if}
+      </span>
+    </div>
+  </article>
+{/snippet}
 
 <div class="container stack">
   <div class="row">
     <h1>{t('timelapses.title')}</h1>
     <span class="spacer"></span>
-    {#if (sections?.length ?? 0) > 1}
+    {#if (sections?.length ?? 0) > 1 || unmatched.length}
       <select bind:value={filter} aria-label={t('timelapses.filter')}>
         <option value="all">{t('timelapses.allPrinters')}</option>
         {#each sections ?? [] as s (s.printerId)}<option value={s.printerId}>{s.name}</option>{/each}
+        {#if unmatched.length}<option value="library">{t('files.library')}</option>{/if}
       </select>
     {/if}
     <button onclick={() => load(true)}>{t('common.reload')}</button>
@@ -104,17 +218,19 @@
   <p class="muted small" style="margin:0">{t('timelapses.intro')}</p>
 
   {#if error}<div class="alert error">{error}</div>{/if}
+  {#if libraryError}<div class="alert error small">{libraryError}</div>{/if}
 
   {#if sections === null && !error}
     <div class="empty">{t('common.loading')}</div>
-  {:else if sections && sections.length === 0}
+  {:else if sections && sections.length === 0 && !unmatched.length}
     <div class="card empty">{t('filament.noPrinters')}</div>
   {:else}
-    {#each visible as s (s.printerId)}
+    {#each filter === 'library' ? [] : visible as s (s.printerId)}
+      {@const items = itemsOf(s)}
       <section class="card stack">
         <header style="margin:0">
           <h2><a href={printerPage(s.printerId)}>{s.name}</a></h2>
-          {#if s.videos}<span class="muted small">{t('timelapses.count', { count: s.videos.length })}</span>{/if}
+          {#if s.videos || items.length}<span class="muted small">{t('timelapses.count', { count: items.length })}</span>{/if}
         </header>
         {#if !s.online}
           <p class="muted small" style="margin:0">{t('timelapses.offline')}</p>
@@ -122,52 +238,32 @@
           <div class="alert error small">{s.error}</div>
         {:else if s.videos === null}
           <p class="muted small" style="margin:0">{t('files.connecting')}</p>
-        {:else if s.videos.length === 0}
+        {:else if items.length === 0}
           <p class="muted small" style="margin:0">{t('timelapses.none')}</p>
-        {:else}
+        {/if}
+        {#if items.length}
           <div class="gallery">
-            {#each s.videos as v (v.path)}
-              {@const st = v.job ? jobStatusInfo(v.job.status) : null}
-              <article class="video">
-                <button class="thumb" onclick={() => open(s, v)} aria-label={t('files.play')}>
-                  {#if v.thumbnail && !failed.has(v.thumbnail)}
-                    <img
-                      src={thumbnailUrl(s.printerId, v.thumbnail)}
-                      alt=""
-                      loading="lazy"
-                      onerror={() => (failed = new Set(failed).add(v.thumbnail!))}
-                    />
-                  {:else}
-                    <span class="placeholder"><Icon name="film" size={36} /></span>
-                  {/if}
-                  <span class="play">▶</span>
-                </button>
-                <div class="meta stack">
-                  {#if v.job}
-                    <b class="ellipsis" title={v.job.task ?? ''}>{v.job.task ?? t('common.untitled')}</b>
-                    <span class="row small">
-                      <span class="badge tone-{st!.tone}">{st!.label}</span>
-                      <span class="muted">{formatDate(v.job.startedAt, { dateStyle: 'medium', timeStyle: 'short' })}</span>
-                    </span>
-                  {:else}
-                    <b class="ellipsis" title={v.name}>{v.name}</b>
-                    <span class="muted small">{t('timelapses.unlinked')}</span>
-                  {/if}
-                  <span class="row small muted">
-                    <span>{formatBytes(v.size)}</span>
-                    <span class="spacer"></span>
-                    <a class="btn small" href="/api/printers/{s.printerId}/files/download?path={encodeURIComponent(v.path)}" title={t('common.download')} aria-label={t('common.download')}>⬇</a>
-                    {#if can('operator')}
-                      <button class="small ghost" onclick={() => remove(s, v)} title={t('common.delete')} aria-label={t('common.delete')}>✕</button>
-                    {/if}
-                  </span>
-                </div>
-              </article>
+            {#each items as item (itemKey(item))}
+              {@render card(s, item)}
             {/each}
           </div>
         {/if}
       </section>
     {/each}
+    {#if unmatched.length && (filter === 'all' || filter === 'library')}
+      <section class="card stack">
+        <header style="margin:0">
+          <h2>{t('files.library')}</h2>
+          <span class="muted small">{t('timelapses.count', { count: unmatched.length })}</span>
+        </header>
+        <p class="muted small" style="margin:0">{t('timelapses.libraryOther')}</p>
+        <div class="gallery">
+          {#each unmatched as video (video.path)}
+            {@render card(null, { printerId: null, video })}
+          {/each}
+        </div>
+      </section>
+    {/if}
     {#if sections && count === 0 && sections.every((s) => s.videos !== null || !s.online)}
       <p class="muted small">{t('timelapses.howTo')}</p>
     {/if}
@@ -175,7 +271,7 @@
 </div>
 
 {#if viewer}
-  <MediaViewer printerId={viewer.printerId} dir="/timelapse" items={viewer.items} bind:index={viewer.index} onClose={() => (viewer = null)} />
+  <MediaViewer printerId={viewer.printerId} dir={viewer.dir} items={viewer.items} bind:index={viewer.index} onClose={() => (viewer = null)} />
 {/if}
 
 <style>
@@ -225,6 +321,16 @@
     font-size: 0.8rem;
   }
   .thumb:hover .play {
+    background: var(--accent);
+    color: var(--on-accent);
+  }
+  .where {
+    position: absolute;
+    inset: 8px 8px auto auto;
+    background: rgb(0 0 0 / 60%);
+    color: #fff;
+  }
+  .where.saved {
     background: var(--accent);
     color: var(--on-accent);
   }

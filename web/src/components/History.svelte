@@ -26,13 +26,16 @@
   let error = $state<string | null>(null);
   let loadingMore = $state(false);
   let currency = $state('EUR');
-  let playing = $state<{ printerId: number; name: string; index: number } | null>(null);
+  /** printerId null: a timelapse moved to the library. */
+  let playing = $state<{ printerId: number | null; dir: string; name: string; index: number } | null>(null);
 
   const statCost = $derived(stats ? totalCost(stats.filamentCost || null, stats.energyCost || null) : null);
 
   function play(job: PrintJob) {
-    if (job.printerId === null || !job.timelapse) return;
-    playing = { printerId: job.printerId, name: job.timelapse.split('/').pop()!, index: 0 };
+    const path = job.libraryTimelapse ?? (job.printerId !== null ? job.timelapse : null);
+    if (!path) return;
+    const at = path.lastIndexOf('/');
+    playing = { printerId: job.libraryTimelapse ? null : job.printerId, dir: path.slice(0, at) || '/', name: path.slice(at + 1), index: 0 };
   }
 
   function filamentTitle(job: PrintJob) {
@@ -205,7 +208,7 @@
                   {formatMoney(totalCost(job.filamentCost, job.energyCost), currency)}
                 </td>
                 <td class="actions">
-                  {#if job.timelapse && job.printerId !== null}
+                  {#if job.libraryTimelapse || (job.timelapse && job.printerId !== null)}
                     <button class="small ghost" onclick={() => play(job)} aria-label={t('history.playTimelapse')} title={t('history.playTimelapse')}>▶</button>
                   {/if}
                   {#if !jobOpen(job.status) && can('operator')}
@@ -225,7 +228,7 @@
 {/if}
 
 {#if playing}
-  <MediaViewer printerId={playing.printerId} dir="/timelapse" items={[playing.name]} bind:index={playing.index} onClose={() => (playing = null)} />
+  <MediaViewer printerId={playing.printerId} dir={playing.dir} items={[playing.name]} bind:index={playing.index} onClose={() => (playing = null)} />
 {/if}
 
 <style>

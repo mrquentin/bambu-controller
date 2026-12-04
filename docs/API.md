@@ -100,11 +100,26 @@ Commands (`action`, then its fields): `refresh`, `pause`, `resume`, `stop`,
 | GET | `/api/v1/printers/:id/files/download?path=…` | viewer | Download a file |
 | POST | `/api/v1/printers/:id/files/upload` | operator | Upload a `.3mf` / `.gcode` (`multipart/form-data`) |
 | DELETE | `/api/v1/printers/:id/files?path=…` | operator | Delete a file |
-| POST | `/api/v1/printers/:id/print` | operator | Start a print from a `.3mf` on the printer (`PrintRequest`) |
-| GET | `/api/v1/printers/:id/files/project?path=…` | viewer | Print preview of a sliced `.3mf`: plates, estimates, filaments, the printer's trays (`ProjectPreview`) |
-| GET | `/api/v1/printers/:id/files/project/thumbnail?path=…&plate=N` | viewer | A plate's thumbnail (PNG) |
+| POST | `/api/v1/printers/:id/files/move` | operator | Move a print file or a `/timelapse` video to the library (`{ path }` → `{ path }` in the library) |
+| POST | `/api/v1/printers/:id/print` | operator | Start a print from a `.3mf` on the printer, or from the library with `source: "library"` (sent to the printer's root first) (`PrintRequest`) |
+| GET | `/api/v1/printers/:id/files/project?path=…` | viewer | Print preview of a sliced `.3mf`: plates, estimates, filaments, the printer's trays (`ProjectPreview`); `&source=library` for a library file |
+| GET | `/api/v1/printers/:id/files/project/thumbnail?path=…&plate=N` | viewer | A plate's thumbnail (PNG); `&source=library` for a library file |
 | GET | `/api/v1/printers/:id/timelapses` | viewer | Timelapse videos with the job each was recorded for (`Timelapse[]`); `?refresh=1` skips the 30 s cache |
 | GET | `/api/v1/printers/:id/timelapses/thumbnail?path=` | viewer | A timelapse's JPEG thumbnail (X1 series, `/timelapse/thumbnail/*.jpg` only), cached in memory |
+
+### Library (files kept on the server)
+
+Paths are absolute, under `/prints` or `/timelapses` (see `LIBRARY_DIR` in the README).
+
+| Method | Path | Role | Description |
+|---|---|---|---|
+| GET | `/api/v1/library?path=/prints` | viewer | List a folder (`RemoteFile[]`); `/` lists the two folders |
+| GET | `/api/v1/library/timelapses` | viewer | Every timelapse in the library, with its job and printer (`LibraryTimelapse[]`) |
+| GET | `/api/v1/library/download?path=…` | viewer | Download a file |
+| GET | `/api/v1/library/stream?path=…` | viewer | Play a video or image (byte ranges; AVI / MKV transcoded to MP4) |
+| GET | `/api/v1/library/thumbnail?path=…` | viewer | A timelapse's JPEG thumbnail (`<video>.jpg`) |
+| POST | `/api/v1/library/upload?path=/prints` | operator | Add a `.3mf` / `.gcode` under `/prints` (`multipart/form-data`) |
+| DELETE | `/api/v1/library?path=…` | operator | Delete a file (a timelapse's thumbnail and history link with it) |
 
 ### Filament and costs
 

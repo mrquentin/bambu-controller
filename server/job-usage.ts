@@ -1,5 +1,5 @@
 import type { JobStatus, RemoteFile } from '../shared/api.ts';
-import { mediaOf, projectName } from '../shared/files.ts';
+import { PRINTER_TIMELAPSES, mediaOf, projectName } from '../shared/files.ts';
 import { matchTrays } from '../shared/filament.ts';
 import { EXTERNAL_TRAY, NO_TRAY, jobActive } from '../shared/printer.ts';
 import { candidatePaths, plateFromGcodeFile, type JobFileStore, type SlicedPlate } from './bambu/job-objects.ts';
@@ -53,7 +53,7 @@ interface Tracked {
   mapping: Map<number, number> | null;
 }
 
-export const TIMELAPSE_DIR = '/timelapse';
+export const TIMELAPSE_DIR = PRINTER_TIMELAPSES;
 const EXPECT_FOR_MS = 15 * 60_000;
 
 export class JobUsage {

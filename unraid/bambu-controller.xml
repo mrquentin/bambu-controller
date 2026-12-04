@@ -13,13 +13,15 @@
   <ReadMe>https://github.com/mrquentin/bambu-controller#readme</ReadMe>
   <Overview>Self-hosted web app to monitor and control Bambu Lab 3D printers in LAN Only Mode - no cloud, no account.&#xD;
 &#xD;
-Live camera (A1/P1 JPEG, X1/H2/P2S RTSPS), print job control, temperatures, fans, lights, motion, AMS, HMS alerts, SD card browser with timelapse player, G-code console, accounts with roles (viewer / operator / admin) and invitation links, two-factor authentication (authenticator app or passkeys, can be required by role), passwordless sign-in with passkeys, optional single sign-on (OIDC: Authentik, Keycloak, Authelia...), optional email (invitations, password resets, sign-in by email) and a security audit log.&#xD;
+Live camera (A1/P1 JPEG, X1/H2/P2S RTSPS), print job control, temperatures, fans, lights, motion, AMS, HMS alerts, SD card browser with timelapse player, a library on the server for print files and timelapses moved off the printers (printable on any printer), G-code console, accounts with roles (viewer / operator / admin) and invitation links, two-factor authentication (authenticator app or passkeys, can be required by role), passwordless sign-in with passkeys, optional single sign-on (OIDC: Authentik, Keycloak, Authelia...), optional email (invitations, password resets, sign-in by email) and a security audit log.&#xD;
 &#xD;
 Before the first start:&#xD;
 1. Set APP_SECRET to a long random string (e.g. openssl rand -base64 32), or APP_SECRET_FILE to a file holding it. It encrypts the printers' access codes; keep a copy, the database can't be decrypted without it.&#xD;
 2. The container runs as nobody:users (99:100). If the appdata folder already exists with another owner, run: chown -R 99:100 /mnt/user/appdata/bambu-controller&#xD;
 &#xD;
 On each printer enable LAN Only Mode (and Developer Mode on recent firmware); on X1-series printers also enable LAN Mode Liveview. Then open the web UI, create the first account and add the printers (they are discovered automatically).&#xD;
+&#xD;
+Optional library: map Library: print files and Library: timelapses to shares (e.g. /mnt/user/3d/prints) to keep the files moved off the printers there instead of in appdata. The shares must be writable by nobody:users (99:100).&#xD;
 &#xD;
 Optional email: fill in the SMTP fields and Public URL (advanced view) to send invitations and password reset links, and to enable &quot;Forgot password?&quot;.&#xD;
 &#xD;
@@ -38,7 +40,9 @@ Passkeys need the UI reached over HTTPS by a host name (e.g. through a reverse p
   <DonateText/>
   <DonateLink/>
   <Requires>Bambu Lab printer(s) on the same network, in LAN Only Mode.</Requires>
-  <Config Name="Appdata" Target="/data" Default="/mnt/user/appdata/bambu-controller" Mode="rw" Description="Database (accounts, printers, audit log). Must be writable by nobody:users (99:100)." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/bambu-controller</Config>
+  <Config Name="Appdata" Target="/data" Default="/mnt/user/appdata/bambu-controller" Mode="rw" Description="Database (accounts, printers, audit log), and the library (library/prints, library/timelapses) unless mapped below. Must be writable by nobody:users (99:100)." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/bambu-controller</Config>
+  <Config Name="Library: print files" Target="/data/library/prints" Default="" Mode="rw" Description="Optional. Share for the print files (.3mf, .gcode) moved off the printers with Files - To library, or uploaded to the library, e.g. /mnt/user/3d/prints. Empty: appdata/library/prints. Must be writable by nobody:users (99:100)." Type="Path" Display="always" Required="false" Mask="false"/>
+  <Config Name="Library: timelapses" Target="/data/library/timelapses" Default="" Mode="rw" Description="Optional. Share for the timelapses moved off the printers (one folder per printer, still shown in the Timelapses gallery and History), e.g. /mnt/user/3d/timelapses. Empty: appdata/library/timelapses. Must be writable by nobody:users (99:100)." Type="Path" Display="always" Required="false" Mask="false"/>
   <Config Name="APP_SECRET" Target="APP_SECRET" Default="" Mode="" Description="Required unless APP_SECRET_FILE is set. Encrypts the printers' access codes at rest (16+ characters, e.g. the output of: openssl rand -base64 32). Keep a copy: changing or losing it makes the stored access codes unreadable (re-enter them in each printer's settings)." Type="Variable" Display="always" Required="false" Mask="true"/>
   <Config Name="APP_SECRET_FILE" Target="APP_SECRET_FILE" Default="" Mode="" Description="Instead of APP_SECRET: path inside the container to a file holding the secret (e.g. /run/secrets/APP_SECRET from Infisical or another secrets agent; add a read-only Path mapping for it). Leave APP_SECRET blank when set. When migrating, the file must contain exactly the same value as APP_SECRET (one trailing newline is ignored), or the stored access codes can't be decrypted." Type="Variable" Display="advanced" Required="false" Mask="false"/>
   <Config Name="Web UI port" Target="PORT" Default="8080" Mode="" Description="Port the web UI listens on (host networking: change it here if 8080 is already used, then open http://[server]:[port])." Type="Variable" Display="always" Required="true" Mask="false">8080</Config>

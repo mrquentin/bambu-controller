@@ -1,0 +1,291 @@
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import path from 'node:path';
+import { finished, pipeline } from 'node:stream/promises';
+import type { JobStatus, LibraryTimelapse, RemoteFile } from '../shared/api.ts';
+import { LIBRARY_LINK, LIBRARY_PRINTS, LIBRARY_TIMELAPSES, PRINTER_TIMELAPSES, joinPath, mediaOf, movableToLibrary } from '../shared/files.ts';
+import { jobActive } from '../shared/printer.ts';
+import { safeRemotePath } from './bambu/ftps.ts';
+import { candidatePaths, type JobFileStore } from './bambu/job-objects.ts';
+import { ProjectCache } from './bambu/project.ts';
+import { config } from './config.ts';
+import { db } from './db.ts';
+import { HttpError } from './http-error.ts';
+import { log } from './log.ts';
+import type { ManagedPrinter } from './manager.ts';
+import { forgetTimelapses } from './timelapses.ts';
+
+/**
+ * The library: printer files kept on this server, in LIBRARY_DIR. Print files
+ * go to `prints/`, timelapses to `timelapses/<printer name>/` (with the X1's
+ * thumbnail next to the video, as `<video name>.jpg`). Each of the two can be
+ * a volume of its own. Paths in the API look like the printer's: absolute,
+ * "/" being LIBRARY_DIR, e.g. /prints/Benchy.gcode.3mf.
+ *
+ * A timelapse moved here stays linked to its print: print_jobs.timelapse then
+ * holds `library:<path>` instead of the printer path.
+ */
+
+export const ROOTS = [LIBRARY_PRINTS, LIBRARY_TIMELAPSES];
+/** Suffix of a file being copied in (hidden from listings, removed on failure). */
+const PARTIAL = '.part';
+
+/** Create the library folders (a volume mounted there may already provide them). */
+export function initLibrary() {
+  for (const root of ROOTS) {
+    const dir = path.join(config.libraryDir, root);
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.accessSync(dir, fs.constants.W_OK);
+    } catch (err) {
+      log.warn({ err, dir }, 'library folder not writable: files cannot be moved there');
+    }
+  }
+}
+
+/** A library path (validated, under /prints or /timelapses) and where it is on disk. */
+export function resolveLibraryPath(input: unknown): { path: string; file: string } {
+  const safe = safeRemotePath(input);
+  const root = ROOTS.find((r) => safe === r || safe.startsWith(`${r}/`));
+  if (safe !== '/' && !root) throw new HttpError(404, 'Not in the library');
+  return { path: safe, file: path.join(config.libraryDir, ...safe.split('/').filter(Boolean)) };
+}
+
+/**
+ * The real location of an existing file, refusing symlinks that lead out of
+ * its library folder (the folders themselves may be symlinks or mounts).
+ */
+async function realFile(libraryPath: string, file: string): Promise<string> {
+  const root = ROOTS.find((r) => libraryPath === r || libraryPath.startsWith(`${r}/`));
+  let real: string;
+  try {
+    real = await fsp.realpath(file);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') throw new HttpError(404, `${libraryPath} not found`);
+    throw err;
+  }
+  if (root) {
+    const base = await fsp.realpath(path.join(config.libraryDir, root));
+    if (real !== base && !real.startsWith(`${base}${path.sep}`)) throw new HttpError(404, `${libraryPath} not found`);
+  }
+  return real;
+}
+
+/** An existing regular file of the library: its location and size. */
+export async function libraryFile(input: unknown): Promise<{ path: string; file: string; size: number }> {
+  const { path: p, file } = resolveLibraryPath(input);
+  const real = await realFile(p, file);
+  const stat = await fsp.stat(real);
+  if (!stat.isFile()) throw new HttpError(400, `${p} is a folder`);
+  return { path: p, file: real, size: stat.size };
+}
+
+const hidden = (name: string) => name.startsWith('.') || name.endsWith(PARTIAL);
+
+/** A folder's entries, like the printer's listings (folders first). */
+export async function listLibrary(input: unknown): Promise<RemoteFile[]> {
+  const { path: dir, file } = resolveLibraryPath(input);
+  if (dir === '/') {
+    return ROOTS.map((r) => ({ name: r.slice(1), isDirectory: true, size: 0, modifiedAt: null }));
+  }
+  const real = await realFile(dir, file);
+  let entries: fs.Dirent[];
+  try {
+    entries = await fsp.readdir(real, { withFileTypes: true });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOTDIR') throw new HttpError(400, `${dir} is not a folder`);
+    throw err;
+  }
+  const out: RemoteFile[] = [];
+  for (const entry of entries) {
+    if (hidden(entry.name)) continue;
+    const stat = await fsp.stat(path.join(real, entry.name)).catch(() => null);
+    if (!stat || !(stat.isFile() || stat.isDirectory())) continue;
+    out.push({ name: entry.name, isDirectory: stat.isDirectory(), size: stat.isFile() ? stat.size : 0, modifiedAt: stat.mtime.toISOString() });
+  }
+  return out.sort((a, b) => Number(b.isDirectory) - Number(a.isDirectory) || a.name.localeCompare(b.name));
+}
+
+/** Projects in the library, read like the printer's (print preview, thumbnails). */
+const store: JobFileStore = {
+  async firstExisting(paths) {
+    for (const p of paths) {
+      try {
+        const found = await libraryFile(p);
+        return { path: found.path, size: found.size };
+      } catch (err) {
+        if ((err as HttpError).statusCode !== 404) throw err;
+      }
+    }
+    return null;
+  },
+  async readRange(p, start, length) {
+    const { file } = await libraryFile(p);
+    const handle = await fsp.open(file, 'r');
+    try {
+      const buffer = Buffer.alloc(length);
+      const { bytesRead } = await handle.read(buffer, 0, length, start);
+      return buffer.subarray(0, bytesRead);
+    } finally {
+      await handle.close();
+    }
+  },
+};
+
+export const libraryProjects = new ProjectCache(store, { ttlMs: 60_000 });
+
+/** A file or folder name that's safe on any file system. */
+export function safeName(raw: string): string {
+  const name = raw
+    .normalize('NFC')
+    .replace(/[/\\:*?"<>|\u0000-\u001f\u007f]/g, '_')
+    .trim()
+    .replace(/^\.+/, '')
+    .slice(0, 120);
+  return name || 'printer';
+}
+
+/** `name` in `dir`, or `name (2)`, `name (3)`… when it's taken. */
+async function freeName(dir: string, name: string): Promise<string> {
+  const dot = name.search(/(\.gcode)?\.[^.]+$/i);
+  const [stem, ext] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ''];
+  for (let i = 1; ; i++) {
+    const candidate = i === 1 ? name : `${stem} (${i})${ext}`;
+    const taken = await fsp.access(path.join(dir, candidate)).then(
+      () => true,
+      () => false,
+    );
+    if (!taken) return candidate;
+  }
+}
+
+/** Download a printer file into `dir` as `name` (through a `.part` file, then renamed). */
+async function download(p: ManagedPrinter, remote: string, dir: string, name: string, expectedSize: number | null) {
+  const target = path.join(dir, name);
+  const partial = `${target}${PARTIAL}`;
+  try {
+    const out = fs.createWriteStream(partial, { flags: 'wx' });
+    await p.ftps.download(remote, out).finally(() => out.end());
+    await finished(out);
+    const { size } = await fsp.stat(partial);
+    if (expectedSize !== null && size !== expectedSize) {
+      throw new HttpError(502, `The copy of ${remote} is incomplete (${size} of ${expectedSize} bytes)`);
+    }
+    await fsp.rename(partial, target);
+  } catch (err) {
+    await fsp.rm(partial, { force: true });
+    throw err;
+  }
+}
+
+/**
+ * Move a printer file to the library: copy it, check its size, then delete
+ * it from the printer. Print files go to /prints, timelapses to
+ * /timelapses/<printer name> (with their thumbnail), still linked to their job.
+ */
+export async function moveToLibrary(p: ManagedPrinter, input: unknown): Promise<string> {
+  const remote = safeRemotePath(input);
+  if (!movableToLibrary(remote)) throw new HttpError(400, 'Only print files (.3mf, .gcode) and timelapse videos can be moved to the library');
+  // Candidates are guessed from the job's name: refuse any of them while a job runs.
+  if (jobActive(p.connection.state.gcode_state) && candidatePaths(p.connection.state).includes(remote)) {
+    throw new HttpError(409, `${remote} is being printed: move it once the print ends`);
+  }
+  const found = await p.ftps.firstExisting([remote]);
+  if (!found) throw new HttpError(404, `${remote} not found on the printer`);
+
+  const name = remote.split('/').pop()!;
+  const isTimelapse = remote.startsWith(`${PRINTER_TIMELAPSES}/`) && !/\.(3mf|gcode)$/i.test(remote);
+  const folder = isTimelapse ? joinPath(LIBRARY_TIMELAPSES, safeName(p.connection.row.name)) : LIBRARY_PRINTS;
+  const { file: dir } = resolveLibraryPath(folder);
+  try {
+    await fsp.mkdir(dir, { recursive: true });
+  } catch (err) {
+    throw new HttpError(500, `Cannot write to the library folder ${folder}: ${(err as Error).message}`);
+  }
+  const saved = await freeName(dir, name);
+  await download(p, remote, dir, saved, found.size);
+  const libraryPath = joinPath(folder, saved);
+
+  if (isTimelapse) {
+    // X1 series: /timelapse/thumbnail/<video name without extension>.jpg
+    const thumb = `${PRINTER_TIMELAPSES}/thumbnail/${name.replace(/\.[^.]+$/, '')}.jpg`;
+    const hasThumb = await p.ftps.firstExisting([thumb]).catch(() => null);
+    if (hasThumb) {
+      await download(p, thumb, dir, `${saved}.jpg`, hasThumb.size).catch((err) => log.warn({ err, thumb }, 'timelapse thumbnail not copied'));
+      await p.ftps.remove(thumb).catch(() => {});
+    }
+    const id = p.connection.row.id;
+    await db.run('UPDATE print_jobs SET timelapse = ? WHERE printer_id = ? AND timelapse = ?', `${LIBRARY_LINK}${libraryPath}`, id, remote);
+  }
+
+  await p.ftps.remove(remote);
+  p.projects.forget(remote);
+  if (isTimelapse) forgetTimelapses(p.connection.row.id);
+  return libraryPath;
+}
+
+/** Delete a library file (and a timelapse's thumbnail and job link). */
+export async function removeFromLibrary(input: unknown) {
+  const { path: p, file } = await libraryFile(input);
+  await fsp.rm(file);
+  libraryProjects.forget(p);
+  if (p.startsWith(`${LIBRARY_TIMELAPSES}/`)) {
+    await fsp.rm(`${file}.jpg`, { force: true });
+    await db.run('UPDATE print_jobs SET timelapse = NULL WHERE timelapse = ?', `${LIBRARY_LINK}${p}`);
+  }
+}
+
+/** Save an upload under a library folder (print files only); returns the name it got. */
+export async function saveUpload(input: unknown, name: string, source: NodeJS.ReadableStream & { truncated?: boolean }): Promise<string> {
+  const { path: dir, file } = resolveLibraryPath(input);
+  if (dir !== LIBRARY_PRINTS && !dir.startsWith(`${LIBRARY_PRINTS}/`)) throw new HttpError(400, `Print files can only be added under ${LIBRARY_PRINTS}`);
+  const real = await realFile(dir, file);
+  const saved = await freeName(real, name);
+  const target = path.join(real, saved);
+  const partial = `${target}${PARTIAL}`;
+  try {
+    await pipeline(source, fs.createWriteStream(partial, { flags: 'wx' }));
+    if (source.truncated) throw Object.assign(new Error('too large'), { code: 'FST_REQ_FILE_TOO_LARGE' });
+    await fsp.rename(partial, target);
+  } catch (err) {
+    await fsp.rm(partial, { force: true });
+    throw err;
+  }
+  return saved;
+}
+
+/**
+ * Every timelapse in the library, with its print and printer: the job's
+ * printer, or else the printer its folder is named after.
+ */
+export async function libraryTimelapses(printers: { id: number; name: string }[]): Promise<LibraryTimelapse[]> {
+  const folders = (await listLibrary(LIBRARY_TIMELAPSES)).filter((f) => f.isDirectory);
+  const jobs = await db.all<{ id: number; printer_id: number | null; task: string | null; status: JobStatus; started_at: number; timelapse: string }>(
+    'SELECT id, printer_id, task, status, started_at, timelapse FROM print_jobs WHERE timelapse LIKE ?',
+    `${LIBRARY_LINK}%`,
+  );
+  const byPath = new Map(jobs.map((j) => [j.timelapse.slice(LIBRARY_LINK.length), j]));
+  const byFolder = new Map(printers.map((p) => [safeName(p.name).toLowerCase(), p.id]));
+  const out: LibraryTimelapse[] = [];
+  for (const folder of folders) {
+    const dir = joinPath(LIBRARY_TIMELAPSES, folder.name);
+    const files = await listLibrary(dir).catch(() => []);
+    const names = new Set(files.map((f) => f.name));
+    for (const v of files) {
+      if (v.isDirectory || mediaOf(v.name)?.kind !== 'video') continue;
+      const p = joinPath(dir, v.name);
+      const job = byPath.get(p);
+      out.push({
+        name: v.name,
+        path: p,
+        size: v.size,
+        modifiedAt: v.modifiedAt,
+        thumbnail: names.has(`${v.name}.jpg`) ? `${p}.jpg` : null,
+        job: job ? { id: job.id, task: job.task, status: job.status, startedAt: job.started_at } : null,
+        printerId: job?.printer_id ?? byFolder.get(folder.name.toLowerCase()) ?? null,
+        folder: folder.name,
+      });
+    }
+  }
+  return out.sort((a, b) => (b.job?.startedAt ?? 0) - (a.job?.startedAt ?? 0) || (b.modifiedAt ?? '').localeCompare(a.modifiedAt ?? ''));
+}

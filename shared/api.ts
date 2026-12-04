@@ -434,6 +434,8 @@ export interface PrintJob {
   energyCost: number | null;
   /** Path of the job's timelapse on the printer's storage. */
   timelapse: string | null;
+  /** Path of the job's timelapse in the library, once it was moved there. */
+  libraryTimelapse: string | null;
   filaments: JobFilament[];
 }
 
@@ -708,4 +710,18 @@ export interface Timelapse {
   thumbnail: string | null;
   /** The history entry it was recorded for. */
   job: { id: number; task: string | null; status: JobStatus; startedAt: number } | null;
+}
+
+/** A timelapse moved to the library (kept on this server, see /api/library). */
+export interface LibraryTimelapse extends Timelapse {
+  /** The printer it was recorded on: its job's, or the printer named like its folder. */
+  printerId: number | null;
+  /** Its folder under /timelapses (one per printer, named after it). */
+  folder: string;
+}
+
+/** Moving a file from a printer to the library. */
+export interface LibraryMoveResult {
+  /** Where it was saved in the library. */
+  path: string;
 }

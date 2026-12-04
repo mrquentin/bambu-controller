@@ -16,7 +16,18 @@
    * slicer's estimates), map each filament to a loaded tray, check the file
    * was sliced for this printer, and see what it will cost.
    */
-  let { printerId, path, onClose }: { printerId: number; path: string; onClose: () => void } = $props();
+  let {
+    printerId,
+    path,
+    source = 'printer',
+    onClose,
+  }: {
+    printerId: number;
+    path: string;
+    /** library: the file is sent to the printer when the print starts. */
+    source?: 'printer' | 'library';
+    onClose: () => void;
+  } = $props();
 
   let preview = $state<ProjectPreview | null>(null);
   let loadError = $state<string | null>(null);
@@ -29,10 +40,11 @@
   let busy = $state(false);
 
   const q = (p: string) => encodeURIComponent(p);
+  const from = $derived(source === 'library' ? '&source=library' : '');
 
   onMount(async () => {
     try {
-      preview = await api<ProjectPreview>(`/api/printers/${printerId}/files/project?path=${q(path)}`);
+      preview = await api<ProjectPreview>(`/api/printers/${printerId}/files/project?path=${q(path)}${from}`);
       plateIndex = preview.plates[0].index;
     } catch (err) {
       loadError = (err as Error).message;
@@ -97,9 +109,9 @@
     if (preview && plate) {
       const size = Math.max(0, ...plate.filaments.map((f) => f.slot));
       const amsMapping = Array.from({ length: size }, (_, i) => mapping[i + 1] ?? -1);
-      body = { path, plate: plate.index, ...opts, useAms, ...(useAms && size ? { amsMapping } : {}) };
+      body = { path, source, plate: plate.index, ...opts, useAms, ...(useAms && size ? { amsMapping } : {}) };
     } else {
-      body = { path, plate: manual.plate, useAms: manual.useAms, ...opts };
+      body = { path, source, plate: manual.plate, useAms: manual.useAms, ...opts };
     }
     try {
       await api(`/api/printers/${printerId}/print`, { body });
@@ -145,7 +157,7 @@
               onclick={() => (plateIndex = p.index)}
             >
               {#if p.thumbnail}
-                <img src="/api/printers/{printerId}/files/project/thumbnail?path={q(path)}&plate={p.index}" alt="" loading="lazy" />
+                <img src="/api/printers/{printerId}/files/project/thumbnail?path={q(path)}{from}&plate={p.index}" alt="" loading="lazy" />
               {:else}
                 <span class="no-thumb"></span>
               {/if}
@@ -154,7 +166,7 @@
           {/each}
         </div>
       {:else if plate.thumbnail}
-        <img class="hero" src="/api/printers/{printerId}/files/project/thumbnail?path={q(path)}&plate={plate.index}" alt={t('print.plate', { index: plate.index })} />
+        <img class="hero" src="/api/printers/{printerId}/files/project/thumbnail?path={q(path)}{from}&plate={plate.index}" alt={t('print.plate', { index: plate.index })} />
       {/if}
 
       <dl class="facts small">
@@ -213,7 +225,9 @@
     <div class="row">
       <span class="spacer"></span>
       <button onclick={onClose}>{t('common.cancel')}</button>
-      <button class="primary" onclick={start} disabled={!canStart || (!preview && !loadError)}>{t('files.startPrint')}</button>
+      <button class="primary" onclick={start} disabled={!canStart || (!preview && !loadError)}>
+        {busy && source === 'library' ? t('files.sending') : t('files.startPrint')}
+      </button>
     </div>
   </div>
 </div>

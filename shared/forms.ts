@@ -76,6 +76,8 @@ export const PLATE = { min: 1, max: 99 };
 /** Body of POST /api/printers/:id/print: start a sliced project from the printer's storage. */
 export interface PrintRequest {
   path: string;
+  /** Where `path` is: on the printer (default), or in the library (sent to the printer first). */
+  source?: 'printer' | 'library';
   plate?: number;
   bedLeveling?: boolean;
   timelapse?: boolean;

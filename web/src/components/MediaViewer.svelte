@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { joinPath, mediaOf } from '../../../shared/files.ts';
+  import { LIBRARY_TIMELAPSES, joinPath, mediaOf } from '../../../shared/files.ts';
   import { t } from '../lib/i18n.svelte';
 
   let {
@@ -8,17 +8,31 @@
     items,
     index = $bindable(),
     onClose,
-  }: { printerId: number; dir: string; items: string[]; index: number; onClose: () => void } = $props();
+  }: {
+    /** null: the files are in the library (on this server). */
+    printerId: number | null;
+    dir: string;
+    items: string[];
+    index: number;
+    onClose: () => void;
+  } = $props();
 
+  const library = $derived(printerId === null);
+  const base = $derived(library ? '/api/library' : `/api/printers/${printerId}/files`);
   const name = $derived(items[index]);
   const full = $derived(joinPath(dir, name));
-  const src = $derived(`/api/printers/${printerId}/files/stream?path=${encodeURIComponent(full)}`);
+  const src = $derived(`${base}/stream?path=${encodeURIComponent(full)}`);
   const media = $derived(mediaOf(name));
   const kind = $derived(media?.kind ?? null);
   // X1-series timelapses have a matching thumbnail in /timelapse/thumbnail/<name>.jpg.
   // It has its own endpoint: a second stream request would cancel the video's.
+  // Library timelapses keep it next to the video, as <name>.jpg.
   const poster = $derived(
-    dir.startsWith('/timelapse') && kind === 'video'
+    library
+      ? dir.startsWith(`${LIBRARY_TIMELAPSES}/`) && kind === 'video'
+        ? `/api/library/thumbnail?path=${encodeURIComponent(`${full}.jpg`)}`
+        : undefined
+      : dir.startsWith('/timelapse') && kind === 'video'
       ? `/api/printers/${printerId}/timelapses/thumbnail?path=${encodeURIComponent(
           `/timelapse/thumbnail/${name.replace(/\.[^.]+$/, '')}.jpg`,
         )}`
@@ -52,7 +66,7 @@
       <span class="spacer"></span>
       <button class="small" onclick={prev} disabled={index === 0} title={t('media.previous')} aria-label={t('media.previous')}>◀</button>
       <button class="small" onclick={next} disabled={index === items.length - 1} title={t('media.next')} aria-label={t('media.next')}>▶</button>
-      <a class="btn small" href="/api/printers/{printerId}/files/download?path={encodeURIComponent(full)}" title={t('common.download')} aria-label={t('common.download')}>⬇</a>
+      <a class="btn small" href="{base}/download?path={encodeURIComponent(full)}" title={t('common.download')} aria-label={t('common.download')}>⬇</a>
       <button class="small" onclick={onClose} title={t('common.closeEsc')} aria-label={t('common.close')}>✕</button>
     </header>
 

@@ -21,11 +21,13 @@ import { MAX_UPLOAD_BYTES, fileRoutes } from './routes/files.ts';
 import { historyRoutes } from './routes/history.ts';
 import { integrationRoutes } from './routes/integrations.ts';
 import { jobRoutes } from './routes/job.ts';
+import { libraryRoutes } from './routes/library.ts';
 import { mediaRoutes } from './routes/media.ts';
 import { printerRoutes } from './routes/printers.ts';
 import { pushRoutes } from './routes/push.ts';
 import { signInAccountRoutes, signInRoutes } from './routes/sign-in.ts';
 import { tokenRoutes } from './routes/tokens.ts';
+import { initLibrary } from './library.ts';
 import { keyExchangeOptions } from './tls-groups.ts';
 import { ajvOptions, formatValidationError } from './validation.ts';
 
@@ -53,6 +55,7 @@ function bearerToken(header: string | undefined): string | undefined {
 
 /** Build the Fastify app (routes, security hooks, static UI) without listening. */
 export async function buildApp() {
+  initLibrary();
   const https =
     config.tlsCertFile && config.tlsKeyFile
       ? { cert: fs.readFileSync(config.tlsCertFile), key: fs.readFileSync(config.tlsKeyFile), minVersion: 'TLSv1.2' as const, ...keyExchangeOptions() }
@@ -193,6 +196,7 @@ export async function buildApp() {
     await signedIn.register(printerRoutes);
     await signedIn.register(controlRoutes);
     await signedIn.register(fileRoutes);
+    await signedIn.register(libraryRoutes);
     await signedIn.register(mediaRoutes);
     await signedIn.register(historyRoutes);
     await signedIn.register(filamentRoutes);
