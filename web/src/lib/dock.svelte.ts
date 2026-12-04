@@ -1,5 +1,5 @@
 /**
- * The navigation dock on the right. On wide screens it is either expanded
+ * The navigation dock on the left. On wide screens it is either expanded
  * (labels and the printer list) or collapsed to an icon rail, remembered per
  * browser; on phones it is a drawer over the page, closed after navigating.
  */

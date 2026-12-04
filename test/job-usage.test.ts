@@ -11,7 +11,7 @@ import { db } from '../server/db.ts';
 import { HistoryRecorder, jobStats, listJobs } from '../server/history.ts';
 import { JobUsage, assignTrays } from '../server/job-usage.ts';
 import { setSetting } from '../server/settings.ts';
-import { reportedTrays, setSpoolLocation, spoolsInTrays } from '../server/spools.ts';
+import { TrayWatcher, importTrays, reportedTrays, setSpoolLocation, spoolsInTrays } from '../server/spools.ts';
 import { buildSample3mf, sampleSliceInfo } from '../scripts/sample-3mf.ts';
 
 /** Printer storage in memory: files by path, and what /timelapse lists. */
@@ -336,5 +336,78 @@ describe('job usage', () => {
     assert.equal(job.usedG, null);
     assert.equal(job.filaments.length, 0);
     assert.equal(job.energyKwh, 0.05);
+  });
+});
+
+describe('loaded spools', () => {
+  beforeEach(async () => {
+    await db.exec('DELETE FROM job_filaments; DELETE FROM spools; DELETE FROM print_jobs');
+  });
+
+  const where = async (id: number) => {
+    const s = (await spool(id))!;
+    return s.printer_id === null ? null : [s.printer_id, s.tray];
+  };
+
+  it('imports what the AMS holds, with what is left on Bambu spools', async () => {
+    const { id, printer } = await setup();
+    printer.state = ams([
+      { id: 0, type: 'PLA', color: '000000FF', uuid: 'C'.repeat(32) },
+      { id: 1, type: 'PETG', color: 'D02020FF' },
+      { id: 2 },
+    ]);
+    printer.state.ams.ams[0].tray[0].tray_sub_brands = 'PLA Basic';
+    printer.state.ams.ams[0].tray[0].tray_weight = '1000';
+    printer.state.ams.ams[0].tray[1].remain = -1;
+    const created = await importTrays([0, 1, 2, 3].map((tray) => ({ printerId: id, tray })), () => printer.state, 50);
+    assert.deepEqual(
+      created.sort((a, b) => a.tray! - b.tray!).map((s) => [s.tray, s.name, s.brand, s.material, s.color, s.weightG, s.remainingG, s.tagUid]),
+      [
+        [0, 'PLA Basic', 'Bambu Lab', 'PLA', '#000000', 1000, 800, 'C'.repeat(32)],
+        [1, null, null, 'PETG', '#D02020', 1000, 1000, null],
+      ],
+    );
+    // Already in the inventory: not added twice.
+    assert.equal((await importTrays([{ printerId: id, tray: 0 }], () => printer.state)).length, 0);
+  });
+
+  it('links filament loaded in a tray to its spool, or leaves it for the user', async () => {
+    const { id, printer } = await setup();
+    const watcher = new TrayWatcher((err) => assert.fail(err));
+    const black = await addSpool({ material: 'PLA', color: '#050505' });
+    const red = await addSpool({ material: 'PETG', color: '#D02020' });
+    const red2 = await addSpool({ material: 'PETG', color: '#C81818' });
+    const tagged = await addSpool({ material: 'PLA', color: '#FFFFFF' });
+    await db.run('UPDATE spools SET tag_uid = ? WHERE id = ?', 'D'.repeat(32), tagged);
+
+    // Baseline: nothing linked by guess, but the tagged spool is found.
+    printer.state = ams([{ id: 0, type: 'PLA', color: '000000FF' }, { id: 3, type: 'PLA', color: 'FFFFFFFF', uuid: 'D'.repeat(32) }]);
+    watcher.observe(id, printer.state);
+    await watcher.idle();
+    assert.equal(await where(black), null);
+    assert.deepEqual(await where(tagged), [id, 3]);
+
+    // Black PLA loaded in slot 2: one close match.
+    printer.state = ams([{ id: 0, type: 'PLA', color: '000000FF' }, { id: 1, type: 'PLA', color: '000000FF' }, { id: 3, type: 'PLA', color: 'FFFFFFFF', uuid: 'D'.repeat(32) }]);
+    watcher.observe(id, printer.state);
+    await watcher.idle();
+    assert.deepEqual(await where(black), [id, 1]);
+
+    // Red PETG replaces it: two red PETG spools match, so the user picks; black is unloaded.
+    printer.state = ams([{ id: 1, type: 'PETG', color: 'D02020FF' }]);
+    watcher.observe(id, printer.state);
+    await watcher.idle();
+    assert.equal(await where(black), null);
+    assert.equal(await where(red), null);
+    assert.equal(await where(red2), null);
+
+    // Emptied then the same filament back: the spool stays.
+    await setSpoolLocation(red, { printerId: id, tray: 1 }, printer.state);
+    printer.state = ams([{ id: 1 }]);
+    watcher.observe(id, printer.state);
+    printer.state = ams([{ id: 1, type: 'PETG', color: 'D02020FF' }]);
+    watcher.observe(id, printer.state);
+    await watcher.idle();
+    assert.deepEqual(await where(red), [id, 1]);
   });
 });

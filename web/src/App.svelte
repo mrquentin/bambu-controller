@@ -167,13 +167,6 @@
   <RequireTwoFactor user={auth.user} onLogout={logout} />
 {:else}
   <nav class="topbar" bind:offsetHeight={topbarHeight}>
-    <a class="brand" href="#/" aria-label="Bambu Controller">
-      <img src="/favicon.svg" alt="" width="28" height="28" />
-      <span class="brand-name">Bambu Controller</span>
-    </a>
-    <span class="spacer"></span>
-    <ThemeSwitcher />
-    <AccountMenu user={auth.user} proxy={auth.proxy} onLogout={logout} />
     <button
       class="dock-toggle ghost"
       onclick={toggleDock}
@@ -184,9 +177,17 @@
     >
       <Icon name="dock" />
     </button>
+    <a class="brand" href="#/" aria-label="Bambu Controller">
+      <img src="/favicon.svg" alt="" width="28" height="28" />
+      <span class="brand-name">Bambu Controller</span>
+    </a>
+    <span class="spacer"></span>
+    <ThemeSwitcher />
+    <AccountMenu user={auth.user} proxy={auth.proxy} onLogout={logout} />
   </nav>
 
   <div class="shell" style="--topbar-height: {topbarHeight}px">
+    <Dock />
     <main class="main">
       {#if route.path === '/'}
         <Printers />
@@ -208,7 +209,6 @@
         <div class="empty">{t('app.notFound')} <a href="#/">{t('app.backToPrinters')}</a></div>
       {/if}
     </main>
-    <Dock />
   </div>
 {/if}
 

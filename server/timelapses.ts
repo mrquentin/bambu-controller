@@ -1,3 +1,4 @@
+import { Writable } from 'node:stream';
 import type { JobStatus, RemoteFile, Timelapse } from '../shared/api.ts';
 import { mediaOf } from '../shared/files.ts';
 import { db } from './db.ts';
@@ -54,6 +55,57 @@ export async function printerTimelapses(p: ManagedPrinter, { refresh = false } =
       };
     })
     .sort((a, b) => (b.job?.startedAt ?? 0) - (a.job?.startedAt ?? 0) || b.name.localeCompare(a.name));
+}
+
+/**
+ * Thumbnails are small and never change, so they're kept in memory. They go
+ * through the FTPS queue: the media stream endpoint allows one stream per
+ * printer (a new one cancels the last), which a gallery of images defeats.
+ */
+const THUMBNAIL_CACHE_BYTES = 16 * 1024 * 1024;
+const THUMBNAIL_MAX_BYTES = 2 * 1024 * 1024;
+const thumbnailCache = new Map<string, Buffer>();
+const thumbnailLoads = new Map<string, Promise<Buffer>>();
+let thumbnailBytes = 0;
+
+export const THUMBNAIL_PATH = /^\/timelapse\/thumbnail\/[^/]+\.jpg$/i;
+
+export function timelapseThumbnail(p: ManagedPrinter, path: string): Promise<Buffer> {
+  const key = `${p.connection.row.id}:${path}`;
+  const cached = thumbnailCache.get(key);
+  if (cached) {
+    // Most recently used last, so eviction drops the oldest.
+    thumbnailCache.delete(key);
+    thumbnailCache.set(key, cached);
+    return Promise.resolve(cached);
+  }
+  let load = thumbnailLoads.get(key);
+  if (!load) {
+    load = (async () => {
+      const chunks: Buffer[] = [];
+      let size = 0;
+      const sink = new Writable({
+        write(chunk: Buffer, _enc, callback) {
+          size += chunk.length;
+          if (size > THUMBNAIL_MAX_BYTES) return callback(new Error('Thumbnail too large'));
+          chunks.push(chunk);
+          callback();
+        },
+      });
+      await p.ftps.download(path, sink);
+      const image = Buffer.concat(chunks, size);
+      thumbnailCache.set(key, image);
+      thumbnailBytes += image.length;
+      for (const [k, v] of thumbnailCache) {
+        if (thumbnailBytes <= THUMBNAIL_CACHE_BYTES) break;
+        thumbnailCache.delete(k);
+        thumbnailBytes -= v.length;
+      }
+      return image;
+    })().finally(() => thumbnailLoads.delete(key));
+    thumbnailLoads.set(key, load);
+  }
+  return load;
 }
 
 /** A file under /timelapse was deleted or added through the file browser. */

@@ -1,10 +1,10 @@
 import type { FastifyInstance } from 'fastify';
-import type { CostsRequest, PrinterTrays, SpoolLocation, SpoolRequest } from '../../shared/api.ts';
+import type { CostsRequest, PrinterTrays, SpoolLocation, SpoolRequest, TrayImportRequest } from '../../shared/api.ts';
 import { COSTS, SPOOL } from '../../shared/forms.ts';
 import { audit } from '../audit.ts';
 import { costsInfo, saveCosts } from '../costs.ts';
 import { manager } from '../manager.ts';
-import { createSpool, deleteSpool, getSpool, listSpools, printerTrays, setSpoolLocation, updateSpool } from '../spools.ts';
+import { createSpool, deleteSpool, getSpool, importTrays, listSpools, printerTrays, setSpoolLocation, updateSpool } from '../spools.ts';
 import { idParams, type IdParams } from '../validation.ts';
 
 const admin = { access: 'admin' as const };
@@ -51,6 +51,29 @@ const locationBody = {
   properties: {
     printerId: { type: ['integer', 'null'], minimum: 1, errorMessage: 'Invalid printer' },
     tray: { type: ['integer', 'null'], minimum: 0, maximum: 255, errorMessage: 'Invalid tray' },
+  },
+};
+
+const importBody = {
+  type: 'object',
+  required: ['trays'],
+  additionalProperties: false,
+  properties: {
+    trays: {
+      type: 'array',
+      minItems: 1,
+      maxItems: 256,
+      errorMessage: 'Pick at least one tray',
+      items: {
+        type: 'object',
+        required: ['printerId', 'tray'],
+        additionalProperties: false,
+        properties: {
+          printerId: { type: 'integer', minimum: 1 },
+          tray: { type: 'integer', minimum: 0, maximum: 255 },
+        },
+      },
+    },
   },
 };
 
@@ -143,6 +166,16 @@ export async function filamentRoutes(app: FastifyInstance) {
       })),
     ),
   );
+
+  // Add what the AMS holds to the inventory (online printers only: offline ones report no trays).
+  app.post<{ Body: TrayImportRequest }>('/api/filament/import', { schema: { body: importBody } }, async (request) => {
+    const created = await importTrays(request.body.trays, (id) => {
+      const p = manager.get(id);
+      return p && p.connection.status === 'online' ? p.connection.state : null;
+    });
+    await audit(request, { action: 'spool.import', detail: { spools: created.map((s) => ({ id: s.id, printer: s.printerId, tray: s.tray })) } });
+    return created;
+  });
 
   app.get('/api/costs', async () => await costsInfo());
 

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import type { CostsInfo, PrinterTrays, Spool } from '../../../shared/api.ts';
+  import type { CostsInfo, PrinterTray, PrinterTrays, Spool } from '../../../shared/api.ts';
+  import { colorDistance, sameMaterial } from '../../../shared/filament.ts';
   import { printerPage } from '../../../shared/pages.ts';
   import { trayLabel } from '../../../shared/printer.ts';
   import { api } from '../lib/api';
@@ -18,6 +19,43 @@
   let error = $state<string | null>(null);
   let showArchived = $state(false);
   let editing = $state<Spool | null | 'new'>(null);
+  /** Trays picked in the import dialog ("printerId:tray"); null when closed. */
+  let importing = $state<Set<string> | null>(null);
+  let importBusy = $state(false);
+
+  /** Trays with filament but no spool of the inventory. */
+  const unknown = $derived(
+    printers.flatMap((p) => p.trays.filter((tr) => tr.material !== null && tr.spool === null).map((tray) => ({ printer: p, tray }))),
+  );
+  const key = (printerId: number, tray: number) => `${printerId}:${tray}`;
+
+  /** Spools of the tray's material first, nearest color first; the others after. */
+  function options(tray: PrinterTray) {
+    const same = active
+      .filter((s) => sameMaterial(s.material, tray.material))
+      .sort((a, b) => colorDistance(a.color, tray.color) - colorDistance(b.color, tray.color));
+    return [...same, ...active.filter((s) => !same.includes(s))];
+  }
+
+  /** What an imported spool would start with: the printer's weight and remaining share, else a full 1 kg. */
+  function estimate(tray: PrinterTray) {
+    const weight = tray.reportedWeightG ?? 1000;
+    return tray.remainPercent === null ? weight : (weight * tray.remainPercent) / 100;
+  }
+
+  async function importTrays(refs: { printerId: number; tray: number }[]) {
+    importBusy = true;
+    try {
+      const created = await api<Spool[]>('/api/filament/import', { body: { trays: refs } });
+      toast(t('filament.imported', { count: created.length }), 'success');
+      importing = null;
+    } catch (err) {
+      toastError(err);
+    } finally {
+      importBusy = false;
+    }
+    load();
+  }
 
   const currency = $derived(costs?.currency ?? 'EUR');
   const active = $derived((spools ?? []).filter((s) => s.archivedAt === null));
@@ -120,7 +158,17 @@
     </section>
 
     <section class="card stack">
-      <header style="margin:0"><h2>{t('filament.loaded')}</h2></header>
+      <header style="margin:0">
+        <h2>{t('filament.loaded')}</h2>
+        {#if unknown.length && can('operator')}
+          <button class="small primary" onclick={() => (importing = new Set(unknown.map((u) => key(u.printer.printerId, u.tray.tray))))}>
+            {t('filament.importAll', { count: unknown.length })}
+          </button>
+        {/if}
+      </header>
+      {#if unknown.length}
+        <div class="alert info small">{t('filament.unknownHint', { count: unknown.length })}</div>
+      {/if}
       {#if printers.length === 0}
         <p class="muted small" style="margin:0">{t('filament.noPrinters')}</p>
       {/if}
@@ -151,7 +199,16 @@
                     <div class="progress thin"><div style="width:{pct(spool)}%"></div></div>
                     <span class="muted small">{t('filament.ofWeight', { left: formatGrams(spool.remainingG), total: formatGrams(spool.weightG) })}</span>
                   {:else}
-                    <span class="muted small">{t('filament.noSpool')}</span>
+                    {#if tray.material}
+                      <span class="small tone-warn">{t('filament.notInInventory')}</span>
+                      {#if can('operator')}
+                        <button class="small" onclick={() => importTrays([{ printerId: p.printerId, tray: tray.tray }])} disabled={importBusy}>
+                          {t('filament.addThis')}
+                        </button>
+                      {/if}
+                    {:else}
+                      <span class="muted small">{t('filament.noSpool')}</span>
+                    {/if}
                   {/if}
                   {#if can('operator')}
                     <select
@@ -163,7 +220,7 @@
                       }}
                     >
                       <option value="">{t('filament.noSpoolOption')}</option>
-                      {#each active as s (s.id)}
+                      {#each options(tray) as s (s.id)}
                         <option value={s.id}>
                           {spoolName(s)} · {s.material} · {formatGrams(s.remainingG)}{location(s) && s.id !== spool?.id ? ` (${location(s)})` : ''}
                         </option>
@@ -235,6 +292,54 @@
   {/if}
 </div>
 
+{#if importing}
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+  <div class="modal-backdrop" onclick={(e) => e.target === e.currentTarget && (importing = null)}>
+    <div class="modal stack" role="dialog" aria-modal="true" aria-labelledby="import-title">
+      <h2 id="import-title">{t('filament.importTitle')}</h2>
+      <p class="muted small" style="margin:0">{t('filament.importIntro')}</p>
+      <div class="stack import-list">
+        {#each unknown as u (key(u.printer.printerId, u.tray.tray))}
+          {@const k = key(u.printer.printerId, u.tray.tray)}
+          <label class="import-row">
+            <input
+              type="checkbox"
+              checked={importing.has(k)}
+              onchange={(e) => {
+                const next = new Set(importing);
+                if ((e.currentTarget as HTMLInputElement).checked) next.add(k);
+                else next.delete(k);
+                importing = next;
+              }}
+            />
+            <span class="swatch" style="background:{u.tray.color ?? 'transparent'}"></span>
+            <span class="stack" style="gap:0;min-width:0">
+              <b>{u.tray.name ?? u.tray.material} <span class="muted small">· {u.printer.printerName} {u.tray.label}</span></b>
+              <span class="muted small">
+                {u.tray.material}{u.tray.tagged ? ' · RFID' : ''} ·
+                {u.tray.remainPercent === null ? t('filament.importFull', { grams: formatGrams(estimate(u.tray)) }) : t('filament.importLeft', { percent: u.tray.remainPercent, grams: formatGrams(estimate(u.tray)) })}
+              </span>
+            </span>
+          </label>
+        {/each}
+      </div>
+      <p class="muted small" style="margin:0">{t('filament.importEdit')}</p>
+      <div class="row">
+        <span class="spacer"></span>
+        <button onclick={() => (importing = null)}>{t('common.cancel')}</button>
+        <button
+          class="primary"
+          disabled={importBusy || importing.size === 0}
+          onclick={() =>
+            importTrays(unknown.filter((u) => importing!.has(key(u.printer.printerId, u.tray.tray))).map((u) => ({ printerId: u.printer.printerId, tray: u.tray.tray })))}
+        >
+          {t('filament.importCount', { count: importing.size })}
+        </button>
+      </div>
+    </div>
+  </div>
+{/if}
+
 {#if editing !== null}
   <SpoolForm
     spool={editing === 'new' ? null : editing}
@@ -248,6 +353,19 @@
 {/if}
 
 <style>
+  .import-list {
+    gap: 8px;
+    max-height: 50vh;
+    overflow: auto;
+  }
+  .import-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+  }
   .tiles {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));

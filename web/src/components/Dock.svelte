@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { PrinterSummary } from '../../../shared/api.ts';
+  import type { PrinterSummary, PrinterTrays } from '../../../shared/api.ts';
   import { jobActive } from '../../../shared/printer.ts';
   import { printerPage } from '../../../shared/pages.ts';
   import { api } from '../lib/api';
@@ -37,6 +37,21 @@
     return () => clearInterval(timer);
   });
 
+  /** Trays holding filament that isn't in the inventory: a badge on Filament. */
+  let unknownTrays = $state(0);
+  async function loadTrays() {
+    try {
+      const all = await api<PrinterTrays[]>('/api/filament/trays');
+      unknownTrays = all.reduce((n, p) => n + p.trays.filter((tr) => tr.material !== null && tr.spool === null).length, 0);
+    } catch {}
+  }
+  $effect(() => {
+    void route.path; // back from the Filament page: refresh at once
+    loadTrays();
+    const timer = setInterval(loadTrays, 30_000);
+    return () => clearInterval(timer);
+  });
+
   // Phones: navigating closes the drawer.
   $effect(() => {
     void route.path;
@@ -62,9 +77,20 @@
   <nav class="views">
     {#each VIEWS as v (v.href)}
       {@const active = v.match(route.path)}
-      <a class="item" href={v.href} class:current={active} aria-current={active ? 'page' : undefined} title={open ? undefined : t(v.label)}>
-        <Icon name={v.icon} />
+      {@const badge = v.icon === 'spool' ? unknownTrays : 0}
+      <a
+        class="item"
+        href={v.href}
+        class:current={active}
+        aria-current={active ? 'page' : undefined}
+        title={open ? (badge ? t('dock.unknownTrays', { count: badge }) : undefined) : t(v.label)}
+      >
+        <span class="icon-wrap">
+          <Icon name={v.icon} />
+          {#if badge && !open}<span class="badge-dot" aria-hidden="true"></span>{/if}
+        </span>
         <span class="label">{t(v.label)}</span>
+        {#if badge}<span class="count" aria-label={t('dock.unknownTrays', { count: badge })}>{badge}</span>{/if}
       </a>
       {#if v.icon === 'printer' && open && printers.length > 0}
         <div class="printers">
@@ -105,7 +131,7 @@
     flex-direction: column;
     gap: 2px;
     padding: 10px 8px;
-    border-left: 1px solid var(--border);
+    border-right: 1px solid var(--border);
     background: var(--bg-2);
     overflow-y: auto;
     overflow-x: hidden;
@@ -140,6 +166,32 @@
     color: var(--text);
     box-shadow: inset 3px 0 0 var(--accent);
   }
+  .icon-wrap {
+    position: relative;
+    display: inline-flex;
+  }
+  .badge-dot {
+    position: absolute;
+    top: -2px;
+    right: -3px;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--warn);
+    box-shadow: 0 0 0 2px var(--bg-2);
+  }
+  .count {
+    margin-left: auto;
+    min-width: 20px;
+    padding: 0 6px;
+    border-radius: 999px;
+    background: var(--warn);
+    color: #111;
+    font-size: 0.75rem;
+    font-weight: 700;
+    text-align: center;
+  }
+  .dock:not(.expanded):not(.drawer) .count,
   .dock:not(.expanded):not(.drawer) .label,
   .dock:not(.expanded):not(.drawer) .printers {
     display: none;
@@ -201,18 +253,18 @@
     display: none;
   }
 
-  /* Phones: a drawer over the page, from the right. */
+  /* Phones: a drawer over the page, from the left. */
   @media (max-width: 700px) {
     .dock,
     .dock.expanded {
       position: fixed;
-      right: 0;
+      left: 0;
       z-index: 30;
       width: min(280px, 85vw);
-      transform: translateX(100%);
+      transform: translateX(-100%);
       visibility: hidden;
       transition: transform 0.18s ease, visibility 0.18s;
-      box-shadow: -8px 0 24px var(--shadow);
+      box-shadow: 8px 0 24px var(--shadow);
     }
     .dock.drawer {
       transform: none;
