@@ -112,7 +112,9 @@ describe('MQTT bridge', () => {
     }
     const state = JSON.parse((await waitFor((m) => m.topic === `bambu-controller/${SERIAL}/state` && m.payload.includes('"progress":45'), 'latest state')).payload);
     assert.equal(state.progress, 45);
-    assert.ok(messages.filter((m) => m.topic.endsWith('/state')).length <= 2);
+    // Only the states for these updates: one from the previous test may still be in flight.
+    const sent = messages.filter((m) => m.topic.endsWith('/state') && [43, 44, 45].includes(JSON.parse(m.payload).progress));
+    assert.ok(sent.length <= 2, `${sent.length} state messages`);
   });
 
   it('marks the printer unavailable when it disconnects', async () => {
