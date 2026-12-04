@@ -181,10 +181,17 @@ export function parseChannel(input: NotificationChannelRequest, existing?: Chann
     }
     const problem = fieldProblem(input.type, field, value);
     if (problem) return problem;
-    settings[field.key] = field.kind === 'url' ? value.replace(/\/+$/, '') : value;
+    settings[field.key] = field.kind === 'url' ? withoutTrailingSlashes(value) : value;
   }
   const events = Object.fromEntries(PUSH_EVENTS.map((k) => [k, input.events[k] === true])) as PushPreferences;
   return { name, type: input.type, enabled: input.enabled, settings, events };
+}
+
+/** "https://x/hook///" -> "https://x/hook", in linear time (no backtracking regex). */
+function withoutTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value[end - 1] === '/') end--;
+  return value.slice(0, end);
 }
 
 // ---------------------------------------------------------------- storage
