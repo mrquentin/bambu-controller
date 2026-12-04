@@ -194,3 +194,17 @@ describe('mergeState', () => {
     });
   });
 });
+
+describe('mergeState prototype pollution', () => {
+  it('ignores __proto__, constructor and prototype keys from reports', () => {
+    const state: Json = { nested: {} };
+    const report = JSON.parse(
+      '{"__proto__":{"polluted":1},"constructor":{"prototype":{"polluted":2}},"nested":{"__proto__":{"polluted":3}},"mc_percent":5}',
+    );
+    mergeState(state, report);
+    assert.equal(({} as Json).polluted, undefined);
+    assert.equal(Object.getPrototypeOf(state), Object.prototype);
+    assert.equal(Object.getPrototypeOf(state.nested), Object.prototype);
+    assert.equal(state.mc_percent, 5);
+  });
+});
