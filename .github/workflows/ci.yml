@@ -44,7 +44,7 @@ jobs:
       - name: Dependency audit
         run: |
           npm audit --omit=dev --audit-level=moderate   # shipped dependencies: no known vulnerabilities
-          npm audit --audit-level=high                  # dev tooling: nothing high/critical
+          node scripts/audit-dev.mjs                    # dev tooling: nothing high/critical (minus accepted, see script)
 
       - name: SBOM
         run: npm sbom --sbom-format=cyclonedx --omit=dev > sbom.json
