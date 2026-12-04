@@ -123,6 +123,9 @@
           <td>
             {u.username} {#if u.id === user.id}<span class="muted small">{t('settings.you')}</span>{/if}
             {#if u.twoFactor}<span class="badge plain tone-ok" title={t('twoFactor.title')}>{t('users.twoFactorBadge')}</span>{/if}
+            {#if u.passkeys}<span class="badge plain tone-ok" title={t('passkeys.title')}>{t('users.passkeysBadge', { count: u.passkeys })}</span>{/if}
+            {#if u.sso}<span class="badge plain" title={t('sso.title')}>{t('users.ssoBadge')}</span>{/if}
+            {#if u.twoFactorMissing}<span class="badge plain tone-warn" title={t('users.twoFactorMissingHint')}>{t('users.twoFactorMissing')}</span>{/if}
             {#if editing?.id === u.id}
               <form class="row email-edit" onsubmit={(e) => saveEmail(e, u)}>
                 <input
@@ -165,7 +168,7 @@
                 <button class="small" onclick={() => createReset(u, true)}>{t('users.emailReset')}</button>
               {/if}
               <button class="small" onclick={() => createReset(u, false)}>{t('users.resetLink')}</button>
-              {#if u.twoFactor}<button class="small" onclick={() => resetTwoFactor(u)}>{t('users.reset2fa')}</button>{/if}
+              {#if u.twoFactor || u.passkeys}<button class="small" onclick={() => resetTwoFactor(u)}>{t('users.reset2fa')}</button>{/if}
               <button class="small danger" onclick={() => remove(u)}>{t('common.delete')}</button>
             {/if}
           </td>

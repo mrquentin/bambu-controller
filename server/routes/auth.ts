@@ -6,6 +6,7 @@ import {
   type AuthState,
   type CreatedAccountLink,
   type LoginResult,
+  type PasskeyAssertion,
   type RecoveryCodes,
   type Role,
   type TwoFactorSetup,
@@ -59,13 +60,19 @@ import {
   createLoginChallenge,
   disableTwoFactor,
   findLoginChallenge,
+  hasSecondFactor,
   recordChallengeFailure,
   regenerateRecoveryCodes,
+  resetTwoFactor,
+  secondFactorMethods,
   startTotpSetup,
   twoFactorEnabled,
+  twoFactorRequiredFor,
   twoFactorStatus,
   useSecondFactor,
 } from '../two-factor.ts';
+import { PasskeyError, passkeyCount, verifyAssertion } from '../webauthn.ts';
+import { confirmIdentity, passkeyAssertionSchema } from './sign-in.ts';
 import { idParams, type IdParams } from '../validation.ts';
 
 interface Credentials {
@@ -120,22 +127,25 @@ const codeProperty = { type: 'string', maxLength: 32, errorMessage: CODE_INVALID
 const passwordProperty = { type: 'string', maxLength: PASSWORD.maxLength, errorMessage: 'Current password is incorrect' };
 const CHALLENGE_EXPIRED = 'Sign-in expired, enter your password again';
 
+/** The second step: a code, or a passkey's answer to POST /api/auth/login/2fa/passkey-options. */
 const secondFactorBody = {
   type: 'object',
-  required: ['challenge', 'code'],
+  required: ['challenge'],
   additionalProperties: false,
   properties: {
     challenge: { type: 'string', maxLength: 100, errorMessage: CHALLENGE_EXPIRED },
     code: codeProperty,
+    passkey: passkeyAssertionSchema,
   },
 };
-const passwordBody = { type: 'object', required: ['password'], additionalProperties: false, properties: { password: passwordProperty } };
+/** Accounts without a password (created by OIDC or the proxy) leave it out: see confirmIdentity. */
+const passwordBody = { type: 'object', additionalProperties: false, properties: { password: passwordProperty } };
 const codeBody = { type: 'object', required: ['code'], additionalProperties: false, properties: { code: codeProperty } };
+/** Password (when the account has one), then a code or a passkey's answer to POST /api/auth/2fa/reauth-options. */
 const passwordAndCodeBody = {
   type: 'object',
-  required: ['password', 'code'],
   additionalProperties: false,
-  properties: { password: passwordProperty, code: codeProperty },
+  properties: { password: passwordProperty, code: codeProperty, passkey: passkeyAssertionSchema },
 };
 
 const passwordChangeBody = {
@@ -322,6 +332,7 @@ export async function authRoutes(app: FastifyInstance) {
     user: request.user,
     mail: mailEnabled(),
     proxy: request.proxyAuth,
+    oidc: config.oidc?.label ?? null,
   }));
 
   app.post<{ Body: Credentials }>('/api/auth/setup', { config: credentialLimit, schema: { body: newCredentialsBody } }, async (request, reply) => {
@@ -329,7 +340,7 @@ export async function authRoutes(app: FastifyInstance) {
     const creds = validCredentials(request.body);
     const userId = await createFirstUser(creds.username, creds.password);
     if (userId === null) return reply.code(409).send({ error: 'Setup already completed' });
-    setSessionCookie(reply, createSession(userId, request));
+    setSessionCookie(reply, createSession(userId, request, 'setup'));
     audit(request, { action: 'auth.setup', username: creds.username });
     return { ok: true };
   });
@@ -353,11 +364,11 @@ export async function authRoutes(app: FastifyInstance) {
       audit(request, { action: 'auth.login', outcome: 'failure', username, detail: locked ? { lockout: true } : undefined });
       return reply.code(401).send({ error: 'Invalid username or password' });
     }
-    if (twoFactorEnabled(user.id)) {
+    if (hasSecondFactor(user.id)) {
       // The password was right; the session waits for the second factor.
       const { token, expiresAt } = createLoginChallenge(user.id);
       audit(request, { action: 'auth.login_password', username: user.username, detail: { next: '2fa' } });
-      return { twoFactor: true, challenge: token, expiresAt };
+      return { twoFactor: true, challenge: token, expiresAt, methods: secondFactorMethods(user.id) };
     }
     clearLoginFailures(request.ip, username);
     setSessionCookie(reply, createSession(user.id, request));
@@ -370,11 +381,12 @@ export async function authRoutes(app: FastifyInstance) {
    * code. Wrong codes count towards the same lockouts as wrong passwords, and
    * a challenge allows CHALLENGE_MAX_ATTEMPTS of them.
    */
-  app.post<{ Body: { challenge: string; code: string } }>(
+  app.post<{ Body: { challenge: string; code?: string; passkey?: PasskeyAssertion } }>(
     '/api/auth/login/2fa',
     { config: credentialLimit, schema: { body: secondFactorBody } },
     async (request, reply): Promise<LoginResult | void> => {
       const challenge = findLoginChallenge(request.body.challenge);
+      if (request.body.code === undefined && !request.body.passkey) return reply.code(400).send({ error: CODE_INVALID });
       const user = challenge ? getUser(challenge.userId) : undefined;
       if (!challenge || !user) {
         audit(request, { action: 'auth.login_2fa', outcome: 'failure', username: null, detail: { reason: 'expired or unknown challenge' } });
@@ -385,7 +397,19 @@ export async function authRoutes(app: FastifyInstance) {
         audit(request, { action: 'auth.login_2fa', outcome: 'blocked', username: user.username });
         return reply.code(429).send({ error: `Too many failed attempts. Try again in ${Math.ceil(blocked / 60_000)} min.` });
       }
-      const method = useSecondFactor(user.id, request.body.code);
+      const { code, passkey } = request.body;
+      let method: string | null = null;
+      let failure: string | undefined;
+      if (passkey) {
+        try {
+          method = verifyAssertion(passkey, 'second-factor', { userId: user.id, loginChallenge: challenge.tokenHash }) && 'passkey';
+        } catch (err) {
+          if (!(err instanceof PasskeyError)) throw err;
+          failure = err.reason;
+        }
+      } else if (code !== undefined) {
+        method = useSecondFactor(user.id, code);
+      }
       if (!method) {
         const locked = recordLoginFailure(request.ip, user.username);
         const attemptsLeft = recordChallengeFailure(challenge.tokenHash);
@@ -393,14 +417,14 @@ export async function authRoutes(app: FastifyInstance) {
           action: 'auth.login_2fa',
           outcome: 'failure',
           username: user.username,
-          detail: { attemptsLeft, ...(locked ? { lockout: true } : {}) },
+          detail: { attemptsLeft, ...(failure ? { passkey: failure } : {}), ...(locked ? { lockout: true } : {}) },
         });
         if (attemptsLeft === 0) return reply.code(401).send({ error: 'Too many wrong codes, enter your password again' });
-        return reply.code(400).send({ error: CODE_INVALID });
+        return reply.code(400).send({ error: passkey ? 'The passkey could not be verified' : CODE_INVALID });
       }
       if (!consumeLoginChallenge(challenge.tokenHash)) return reply.code(401).send({ error: CHALLENGE_EXPIRED });
       clearLoginFailures(request.ip, user.username);
-      setSessionCookie(reply, createSession(user.id, request));
+      setSessionCookie(reply, createSession(user.id, request, '2fa'));
       const detail: Record<string, unknown> = { method };
       if (method === 'recovery') detail.recoveryCodesLeft = twoFactorStatus(user.id).recoveryCodesLeft;
       audit(request, { action: 'auth.login', username: user.username, detail });
@@ -489,7 +513,7 @@ export async function authRoutes(app: FastifyInstance) {
           return Number(result.lastInsertRowid);
         });
         if (userId === null) return reply.code(404).send({ error: LINK_INVALID });
-        setSessionCookie(reply, createSession(userId, request));
+        setSessionCookie(reply, createSession(userId, request, 'link'));
         audit(request, {
           action: 'user.invite_accept',
           username: creds.username,
@@ -510,7 +534,12 @@ export async function authRoutes(app: FastifyInstance) {
       });
       if (!applied) return reply.code(404).send({ error: LINK_INVALID });
       clearLoginFailures(request.ip, user.username);
-      setSessionCookie(reply, createSession(user.id, request));
+      // A password reset doesn't get past a second factor: it is asked at the next sign-in.
+      if (hasSecondFactor(user.id)) {
+        audit(request, { action: 'auth.password_reset', username: user.username, detail: { resetBy: link.createdBy, next: '2fa' } });
+        return { ok: true, signIn: true };
+      }
+      setSessionCookie(reply, createSession(user.id, request, 'link'));
       audit(request, { action: 'auth.password_reset', username: user.username, detail: { resetBy: link.createdBy } });
       return { ok: true };
     },
@@ -586,35 +615,53 @@ export async function accountRoutes(app: FastifyInstance) {
 
   // ------------------------------------------------------------ two-factor authentication
 
-  /** Password, then a code: what turning 2FA off or replacing recovery codes needs. Returns an error or null. */
+  /**
+   * Password (see confirmIdentity), then a code or a passkey: what turning
+   * the app off or replacing recovery codes needs. Returns an error or null.
+   */
   async function checkPasswordAndCode(
-    request: FastifyRequest<{ Body: { password: string; code: string } }>,
+    request: FastifyRequest<{ Body: { password?: string; code?: string; passkey?: PasskeyAssertion } }>,
     action: string,
   ): Promise<string | null> {
-    const user = getUser(request.user!.id)!;
-    if (!(await verifyPassword(request.body.password, user.password_hash))) {
+    const userId = request.user!.id;
+    // Malformed (neither): refused like a schema error, without counting as a failure.
+    if (request.body.code === undefined && !request.body.passkey) return CODE_INVALID;
+    const problem = await confirmIdentity(request, request.body.password);
+    if (problem) {
       audit(request, { action, outcome: 'failure', detail: { reason: 'password' } });
-      return 'Current password is incorrect';
+      return problem;
     }
-    if (!useSecondFactor(user.id, request.body.code)) {
+    const { code, passkey } = request.body;
+    if (passkey) {
+      try {
+        verifyAssertion(passkey, 'reauth', { userId });
+        return null;
+      } catch (err) {
+        if (!(err instanceof PasskeyError)) throw err;
+        audit(request, { action, outcome: 'failure', detail: { reason: 'passkey', passkey: err.reason } });
+        return err.message;
+      }
+    }
+    if (code === undefined || !useSecondFactor(userId, code)) {
       audit(request, { action, outcome: 'failure', detail: { reason: 'code' } });
       return CODE_INVALID;
     }
     return null;
   }
 
-  app.get('/api/auth/2fa', async (request): Promise<TwoFactorStatus> => twoFactorStatus(request.user!.id));
+  app.get('/api/auth/2fa', { config: { twoFactorSetup: true } }, async (request): Promise<TwoFactorStatus> => twoFactorStatus(request.user!.id));
 
   /** A new key for the authenticator app; 2FA turns on once a code from it is confirmed. */
-  app.post<{ Body: { password: string } }>(
+  app.post<{ Body: { password?: string } }>(
     '/api/auth/2fa/setup',
-    { config: { ...credentialLimit, ...ownAccount }, schema: { body: passwordBody } },
+    { config: { ...credentialLimit, ...ownAccount, twoFactorSetup: true }, schema: { body: passwordBody } },
     async (request, reply): Promise<TwoFactorSetup | void> => {
       const user = getUser(request.user!.id)!;
       if (twoFactorEnabled(user.id)) return reply.code(409).send({ error: 'Two-factor authentication is already on' });
-      if (!(await verifyPassword(request.body.password, user.password_hash))) {
+      const problem = await confirmIdentity(request, request.body.password);
+      if (problem) {
         audit(request, { action: 'auth.2fa_setup', outcome: 'failure' });
-        return reply.code(400).send({ error: 'Current password is incorrect' });
+        return reply.code(400).send({ error: problem });
       }
       audit(request, { action: 'auth.2fa_setup' });
       return startTotpSetup(user.id, user.username);
@@ -623,7 +670,7 @@ export async function accountRoutes(app: FastifyInstance) {
 
   app.post<{ Body: { code: string } }>(
     '/api/auth/2fa/enable',
-    { config: { ...credentialLimit, ...ownAccount }, schema: { body: codeBody } },
+    { config: { ...credentialLimit, ...ownAccount, twoFactorSetup: true }, schema: { body: codeBody } },
     async (request, reply): Promise<RecoveryCodes | void> => {
       const userId = request.user!.id;
       if (twoFactorEnabled(userId)) return reply.code(409).send({ error: 'Two-factor authentication is already on' });
@@ -637,11 +684,15 @@ export async function accountRoutes(app: FastifyInstance) {
     },
   );
 
-  app.post<{ Body: { password: string; code: string } }>(
+  app.post<{ Body: { password?: string; code?: string; passkey?: PasskeyAssertion } }>(
     '/api/auth/2fa/disable',
     { config: { ...credentialLimit, ...ownAccount }, schema: { body: passwordAndCodeBody } },
     async (request, reply) => {
-      if (!twoFactorEnabled(request.user!.id)) return reply.code(409).send({ error: 'Two-factor authentication is off' });
+      const { id, role } = request.user!;
+      if (!twoFactorEnabled(id)) return reply.code(409).send({ error: 'Two-factor authentication is off' });
+      if (twoFactorRequiredFor(role) && passkeyCount(id) === 0) {
+        return reply.code(409).send({ error: 'Two-factor authentication is required for your account: add a passkey before turning the app off' });
+      }
       const problem = await checkPasswordAndCode(request, 'auth.2fa_disable');
       if (problem) return reply.code(400).send({ error: problem });
       disableTwoFactor(request.user!.id);
@@ -650,11 +701,11 @@ export async function accountRoutes(app: FastifyInstance) {
     },
   );
 
-  app.post<{ Body: { password: string; code: string } }>(
+  app.post<{ Body: { password?: string; code?: string; passkey?: PasskeyAssertion } }>(
     '/api/auth/2fa/recovery-codes',
     { config: { ...credentialLimit, ...ownAccount }, schema: { body: passwordAndCodeBody } },
     async (request, reply): Promise<RecoveryCodes | void> => {
-      if (!twoFactorEnabled(request.user!.id)) return reply.code(409).send({ error: 'Two-factor authentication is off' });
+      if (!hasSecondFactor(request.user!.id)) return reply.code(409).send({ error: 'Two-factor authentication is off' });
       const problem = await checkPasswordAndCode(request, 'auth.2fa_recovery_codes');
       if (problem) return reply.code(400).send({ error: problem });
       audit(request, { action: 'auth.2fa_recovery_codes' });
@@ -749,15 +800,21 @@ export async function accountRoutes(app: FastifyInstance) {
     },
   );
 
-  /** Lost phone and recovery codes: the user then signs in with the password alone and can set 2FA up again. */
+  /**
+   * Lost phone, security key and recovery codes: the authenticator app,
+   * passkeys and recovery codes all go. The user then signs in with the
+   * password alone and sets two-factor authentication up again (at once, when
+   * the policy requires it).
+   */
   app.delete<{ Params: IdParams }>('/api/users/:id/2fa', { config: userAdmin, schema: { params: idParams } }, async (request, reply) => {
     const id = Number(request.params.id);
     if (id === request.user!.id) return reply.code(400).send({ error: 'Turn off your own two-factor authentication in Settings instead' });
     const target = getUser(id);
     if (!target) return reply.code(404).send({ error: 'User not found' });
-    if (!twoFactorEnabled(id)) return reply.code(409).send({ error: 'Two-factor authentication is off for this account' });
-    disableTwoFactor(id);
-    audit(request, { action: 'user.2fa_reset', detail: { target: target.username } });
+    if (!hasSecondFactor(id)) return reply.code(409).send({ error: 'Two-factor authentication is off for this account' });
+    const removed = { totp: twoFactorEnabled(id), passkeys: passkeyCount(id) };
+    resetTwoFactor(id);
+    audit(request, { action: 'user.2fa_reset', detail: { target: target.username, ...removed } });
     return { ok: true };
   });
 

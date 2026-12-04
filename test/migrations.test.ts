@@ -292,6 +292,46 @@ test('version 5: two-factor columns start off, codes and challenges go with thei
   assert.equal((db.prepare('SELECT COUNT(*) AS n FROM login_challenges').get() as { n: number }).n, 0);
 });
 
+test('version 6: sessions get a sign-in method; passkeys, OIDC links and their pending steps go with their user', () => {
+  const { db } = tempDb();
+  assert.equal(migrate(db, {}, migrations.filter((m) => m.version <= 5)), 5);
+  db.prepare(`INSERT INTO users (id, username, password_hash, created_at) VALUES (1, 'admin', 'hash', 100)`).run();
+  db.prepare(`INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ('tok', 1, 999)`).run();
+  assert.equal(migrate(db, {}, migrations.filter((m) => m.version <= 6)), 6);
+
+  assert.deepEqual({ ...db.prepare('SELECT method FROM sessions').get() }, { method: 'password' });
+  assert.deepEqual({ ...db.prepare('SELECT webauthn_id FROM users').get() }, { webauthn_id: null });
+  db.prepare(`INSERT INTO users (id, username, password_hash, created_at, webauthn_id) VALUES (2, 'bob', 'hash', 100, 'h')`).run();
+  assert.throws(() => db.prepare(`UPDATE users SET webauthn_id = 'h' WHERE id = 1`).run(), /UNIQUE/);
+
+  const passkey = db.prepare(
+    `INSERT INTO passkeys (user_id, credential_id, public_key, algorithm, rp_id, name, created_at) VALUES (1, ?, 'k', -7, 'localhost', 'Phone', 0)`,
+  );
+  passkey.run('c1');
+  assert.throws(() => passkey.run('c1'), /UNIQUE/);
+  db.prepare(`INSERT INTO oidc_identities (user_id, issuer, subject, created_at) VALUES (1, 'https://idp', 's1', 0)`).run();
+  assert.throws(() => db.prepare(`INSERT INTO oidc_identities (user_id, issuer, subject, created_at) VALUES (2, 'https://idp', 's1', 0)`).run(), /UNIQUE/);
+  db.prepare(`INSERT INTO webauthn_challenges (challenge, purpose, user_id, rp_id, origin, created_at, expires_at) VALUES ('c', 'register', 1, 'localhost', 'http://localhost', 0, 1)`).run();
+  assert.throws(
+    () => db.prepare(`INSERT INTO webauthn_challenges (challenge, purpose, rp_id, origin, created_at, expires_at) VALUES ('d', 'other', 'x', 'y', 0, 1)`).run(),
+    /CHECK/,
+  );
+  const state = db.prepare(`INSERT INTO oidc_states (state_hash, mode, user_id, nonce, verifier, created_at, expires_at) VALUES (?, ?, ?, 'n', 'v', 0, 1)`);
+  state.run('s1', 'link', 1);
+  state.run('s2', 'login', null);
+  assert.throws(() => state.run('s3', 'link', null), /CHECK/);
+  assert.throws(() => state.run('s4', 'login', 1), /CHECK/);
+  db.prepare(`INSERT INTO app_settings (key, value) VALUES ('require_2fa', '"admin"')`).run();
+
+  db.exec('PRAGMA foreign_keys = ON');
+  db.prepare('DELETE FROM users WHERE id = 1').run();
+  for (const table of ['passkeys', 'oidc_identities', 'webauthn_challenges']) {
+    assert.equal((db.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number }).n, 0, table);
+  }
+  assert.equal((db.prepare('SELECT COUNT(*) AS n FROM oidc_states').get() as { n: number }).n, 1);
+  assert.equal((db.prepare('SELECT COUNT(*) AS n FROM app_settings').get() as { n: number }).n, 1);
+});
+
 test('a database newer than the code is refused', () => {
   const { db } = tempDb();
   migrate(db);

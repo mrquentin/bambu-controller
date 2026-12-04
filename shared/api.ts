@@ -20,6 +20,8 @@ export interface AuthState {
   mail: boolean;
   /** Signed in by the reverse proxy (AUTH_PROXY_HEADER): signing out happens there. */
   proxy: boolean;
+  /** OIDC sign-in is set up (OIDC_ISSUER): the label of its sign-in button, else null. */
+  oidc: string | null;
 }
 
 /**
@@ -27,7 +29,21 @@ export interface AuthState {
  * password alone doesn't sign in: the `challenge` goes back with the code to
  * POST /api/auth/login/2fa within a few minutes.
  */
-export type LoginResult = { ok: true } | { twoFactor: true; challenge: string; expiresAt: number };
+export type LoginResult =
+  | { ok: true }
+  | {
+      twoFactor: true;
+      challenge: string;
+      expiresAt: number;
+      /**
+       * Second factors the account has: a code from the authenticator app
+       * (totp) and/or a passkey (POST /api/auth/login/2fa/passkey-options).
+       * Recovery codes always work. Absent from older servers: totp.
+       */
+      methods?: SecondFactorMethod[];
+    };
+
+export type SecondFactorMethod = 'totp' | 'passkey';
 
 /** The signed-in user's two-factor authentication (GET /api/auth/2fa). */
 export interface TwoFactorStatus {
@@ -35,6 +51,12 @@ export interface TwoFactorStatus {
   enabledAt: number | null;
   /** Unused recovery codes. */
   recoveryCodesLeft: number;
+  /** Registered passkeys (they count as a second factor too). */
+  passkeys: number;
+  /** The two-factor policy applies to this account's role: the last second factor can't be removed. */
+  required: boolean;
+  /** The account has a password (accounts created by OIDC or the reverse proxy may not). */
+  password: boolean;
 }
 
 /** A new authenticator key, waiting for its first code (POST /api/auth/2fa/setup). */
@@ -62,6 +84,103 @@ export interface RecoveryCodes {
 export const ROLES = ['viewer', 'operator', 'admin'] as const;
 export type Role = (typeof ROLES)[number];
 
+/**
+ * Which roles must use two-factor authentication (an authenticator app or a
+ * passkey): none, admins only, or operators and admins.
+ */
+export const TWO_FACTOR_POLICIES = ['none', 'admin', 'operator'] as const;
+export type TwoFactorPolicy = (typeof TWO_FACTOR_POLICIES)[number];
+
+/** The role needs two-factor authentication under `policy`. */
+export const policyCovers = (policy: TwoFactorPolicy, role: Role) => policy !== 'none' && ROLES.indexOf(role) >= ROLES.indexOf(policy);
+
+/** Sign-in settings an admin changes in the app (GET / PUT /api/auth/policy). */
+export interface LoginPolicy {
+  requireTwoFactor: TwoFactorPolicy;
+}
+
+/** OIDC sign-in as configured in the environment (admins, GET /api/auth/policy). */
+export interface OidcStatus {
+  issuer: string;
+  label: string;
+  /** Unknown users get an account (OIDC_AUTO_CREATE). */
+  autoCreate: boolean;
+  defaultRole: Role;
+  /** Roles follow the provider's groups (OIDC_GROUPS_CLAIM). */
+  groups: boolean;
+  /** local: the app's own second factor is asked after OIDC too; provider: the provider's sign-in is trusted. */
+  twoFactor: 'local' | 'provider';
+  /** To register at the provider. */
+  redirectUri: string;
+}
+
+export interface LoginPolicyInfo extends LoginPolicy {
+  oidc: OidcStatus | null;
+}
+
+/** A passkey of the signed-in user (GET /api/auth/passkeys). */
+export interface PasskeyInfo {
+  id: number;
+  name: string;
+  /** Host name it works on. */
+  rpId: string;
+  /** Synced by its provider (iCloud Keychain, Google Password Manager…) rather than bound to one device. */
+  backedUp: boolean;
+  createdAt: number;
+  lastUsedAt: number | null;
+}
+
+/** Answer to registering a passkey; `recoveryCodes` when it is the account's first second factor (shown once). */
+export interface PasskeyRegistered {
+  passkey: PasskeyInfo;
+  recoveryCodes: string[] | null;
+}
+
+/**
+ * WebAuthn options as JSON (binary values in base64url), for
+ * navigator.credentials.create() / get() after decoding.
+ */
+export interface PasskeyCreationOptions {
+  challenge: string;
+  rp: { id: string; name: string };
+  user: { id: string; name: string; displayName: string };
+  pubKeyCredParams: { type: 'public-key'; alg: number }[];
+  timeout: number;
+  attestation: 'none';
+  excludeCredentials: { type: 'public-key'; id: string; transports?: string[] }[];
+  authenticatorSelection: { residentKey: 'required'; requireResidentKey: true; userVerification: 'required' };
+}
+
+export interface PasskeyRequestOptions {
+  challenge: string;
+  rpId: string;
+  timeout: number;
+  allowCredentials: { type: 'public-key'; id: string; transports?: string[] }[];
+  userVerification: 'required';
+}
+
+/** A WebAuthn credential as sent back by the browser (binary values in base64url). */
+export interface PasskeyAttestation {
+  id: string;
+  type: 'public-key';
+  response: { clientDataJSON: string; attestationObject: string; transports?: string[] };
+}
+
+export interface PasskeyAssertion {
+  id: string;
+  type: 'public-key';
+  response: { clientDataJSON: string; authenticatorData: string; signature: string; userHandle?: string | null };
+}
+
+/** An account at the OIDC provider linked to the signed-in user (GET /api/auth/oidc/identities). */
+export interface OidcIdentityInfo {
+  id: number;
+  issuer: string;
+  email: string | null;
+  createdAt: number;
+  lastUsedAt: number | null;
+}
+
 export const hasRole = (user: { role: Role } | null | undefined, needed: Role) =>
   !!user && ROLES.indexOf(user.role) >= ROLES.indexOf(needed);
 
@@ -71,6 +190,11 @@ export interface SessionUser {
   role: Role;
   /** Optional; signs in like the username and receives password resets. */
   email: string | null;
+  /**
+   * The two-factor policy applies to this account but it has no second
+   * factor yet: until one is set up, the session can only do that.
+   */
+  twoFactorSetupRequired?: boolean;
 }
 
 export interface UserInfo {
@@ -79,8 +203,14 @@ export interface UserInfo {
   role: Role;
   email: string | null;
   createdAt: number;
-  /** Two-factor authentication is on. */
+  /** Two-factor authentication (authenticator app) is on. */
   twoFactor: boolean;
+  /** Registered passkeys. */
+  passkeys: number;
+  /** Linked to an account at the OIDC provider. */
+  sso: boolean;
+  /** The two-factor policy applies to the role, but the account has no second factor yet. */
+  twoFactorMissing: boolean;
   /** Most recent activity of any of the user's sessions; null when signed out everywhere. */
   lastSeenAt: number | null;
 }

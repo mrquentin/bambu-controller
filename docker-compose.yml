@@ -38,6 +38,12 @@ services:
       # AUTH_PROXY_TRUSTED: 172.18.0.0/16   # the proxy's address(es), required
       # AUTH_PROXY_AUTO_CREATE: "true"
       # AUTH_PROXY_DEFAULT_ROLE: viewer
+      # Optional single sign-on with an OIDC provider (needs PUBLIC_URL); see README:
+      # OIDC_ISSUER: https://auth.example.com/application/o/printers/
+      # OIDC_CLIENT_ID: bambu-controller
+      # OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET}
+      # OIDC_LABEL: Authentik
+      # OIDC_AUTO_CREATE: "true"
     volumes:
       - ./data:/data
     # Container hardening

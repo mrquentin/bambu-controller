@@ -119,9 +119,11 @@ Commands (`action`, then its fields): `refresh`, `pause`, `resume`, `stop`,
 | GET | `/api/v1/account-links` | admin | Pending invitations and reset links |
 | GET | `/api/v1/audit` | admin | Security log (last 300 events) |
 | GET | `/api/v1/mail` | admin | Email (SMTP) status |
+| GET | `/api/v1/auth/policy` | admin | Two-factor requirement and OIDC setup (`LoginPolicyInfo`) |
 
 Account and token management (`/api/v1/auth/password`, `/auth/email`, `/auth/sessions…`,
-`/tokens…`, changes to `/users…` and `/account-links…`, `/mail/test`) is session only.
+`/auth/2fa…`, `/auth/passkeys…`, `/auth/oidc…`, `/tokens…`, changes to `/users…`,
+`/account-links…` and `/auth/policy`, `/mail/test`) is session only.
 
 ## Examples
 

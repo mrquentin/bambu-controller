@@ -20,10 +20,18 @@ Legend: ☐ todo · ◐ in progress · ☑ done
   Backup (admins): one JSON file encrypted under a passphrase (scrypt + AES-256-GCM), also
   holding push subscriptions and their key; strict checks before a one-transaction restore,
   safety copy of the database, everyone signed out (branch `feat/backup-restore`).
-- ◐ **Stronger login**: TOTP two-factor authentication with recovery codes and admin reset,
+- ☑ **Stronger login**: TOTP two-factor authentication with recovery codes and admin reset,
   and reverse-proxy forward-auth (Authelia, Authentik) with trusted proxy addresses,
-  optional account creation and roles from groups (branch `feat/stronger-login`).
-  Later: passkeys (WebAuthn); OIDC sign-in; an option to require 2FA for admins.
+  optional account creation and roles from groups (#32).
+- ☑ **Passkeys (WebAuthn)**: several passkeys per account (Settings → Passkeys), passwordless
+  sign-in, and a second factor in place of or besides TOTP; verified with node:crypto only
+  (branch `feat/passkeys-oidc-2fa-policy`).
+- ☑ **OIDC sign-in**: "Sign in with…" against a configured provider (Authentik, Keycloak,
+  Google…): code flow with PKCE, accounts linked by subject (Settings → Single sign-on),
+  optional account creation and roles from a groups claim, the app's own second factor kept
+  unless `OIDC_2FA=provider` (same branch).
+- ☑ **Require 2FA by role**: Settings → Sign-in, nobody / administrators / operators and
+  administrators; covered users without a second factor can only set one up (same branch).
 
 ## 2. Integrations
 

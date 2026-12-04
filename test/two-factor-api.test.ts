@@ -71,7 +71,7 @@ describe('enrollment', () => {
   it('needs the password, then a code from the new key', async () => {
     await createUser('alice');
     const status = (await call('alice', 'GET', '/api/auth/2fa')).json();
-    assert.deepEqual(status, { enabled: false, enabledAt: null, recoveryCodesLeft: 0 });
+    assert.deepEqual(status, { enabled: false, enabledAt: null, recoveryCodesLeft: 0, passkeys: 0, required: false, password: true });
 
     const wrongPassword = await call('alice', 'POST', '/api/auth/2fa/setup', { password: 'nope' });
     assert.equal(wrongPassword.statusCode, 400);
@@ -233,7 +233,7 @@ describe('managing 2FA', () => {
 
     const ok = await call('alice', 'POST', '/api/auth/2fa/disable', { password: PASSWORD, code: codeFor('alice') });
     assert.equal(ok.statusCode, 200, ok.body);
-    assert.deepEqual((await call('alice', 'GET', '/api/auth/2fa')).json(), { enabled: false, enabledAt: null, recoveryCodesLeft: 0 });
+    assert.deepEqual((await call('alice', 'GET', '/api/auth/2fa')).json(), { enabled: false, enabledAt: null, recoveryCodesLeft: 0, passkeys: 0, required: false, password: true });
     assert.equal((await login('alice', nextIp())).json().ok, true);
 
     const actions = (await auditActions()).filter((a) => a.action === 'auth.2fa_disable').map((a) => a.outcome);
@@ -258,7 +258,7 @@ describe('managing 2FA', () => {
 
     const entry = (await auditActions()).find((a) => a.action === 'user.2fa_reset')!;
     assert.equal(entry.username, 'admin');
-    assert.deepEqual(entry.detail, { target: 'bob' });
+    assert.deepEqual(entry.detail, { target: 'bob', totp: true, passkeys: 0 });
   });
 });
 

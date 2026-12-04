@@ -112,7 +112,74 @@ password, then a 6-digit code (or a recovery code) within 5 minutes.
   are stored as keyed hashes only.
 - Turning it off, or replacing the recovery codes, needs the password and a code.
 - An admin can **Reset 2FA** for another user who lost their phone and recovery codes
-  (Settings → Users); that account then signs in with its password alone.
+  (Settings → Users): it removes the authenticator app, passkeys and recovery codes, and that
+  account then signs in with its password alone.
+- A password reset (link or email) doesn't get past it: the user signs in afterwards with
+  the new password *and* the second factor.
+
+#### Passkeys
+
+In **Settings → Passkeys**, users register passkeys: the device's fingerprint, face or PIN,
+a password manager (iCloud Keychain, Google Password Manager, 1Password, Bitwarden…) or a
+security key (YubiKey…). A passkey then:
+
+- signs in **without a password** (*Sign in with a passkey* on the sign-in page), and
+- counts as the **second factor** after the password, in place of (or besides) an
+  authenticator app. The first passkey of an account without 2FA comes with recovery codes.
+
+Passkeys need the app opened over **HTTPS** (or `http://localhost`) **by a host name**:
+browsers refuse them on IP addresses. A passkey works on the host name it was registered on;
+set `PUBLIC_URL` so it is always the same one. User verification (PIN or biometrics) is
+required; attestation isn't (any authenticator works). Removing a passkey needs the password.
+
+#### Requiring two-factor authentication
+
+In **Settings → Sign-in**, an admin chooses who must use two-factor authentication (an
+authenticator app or a passkey): **nobody** (default), **administrators**, or **operators
+and administrators** (viewers then still decide for themselves). It applies at once: a
+covered user without a second factor can only set one up (their session opens on that
+screen, at the next request) until they do, and can't remove their last one. Settings →
+Users flags them as *2FA missing*. An admin must have a second factor before requiring it
+for admins. API tokens that already exist keep working, and forward-auth sign-ins are left
+to the proxy.
+
+#### Single sign-on with OpenID Connect (OIDC)
+
+The sign-in page can offer *Sign in with …* through an OIDC provider (Authentik, Keycloak,
+Authelia, Zitadel, Google…). Register the app at the provider as a confidential (or public,
+PKCE-only) client with the redirect URI `<PUBLIC_URL>/api/auth/oidc/callback`, then:
+
+```bash
+PUBLIC_URL=https://printers.example.com                  # required: the redirect URI is built from it
+OIDC_ISSUER=https://auth.example.com/application/o/printers/
+OIDC_CLIENT_ID=bambu-controller
+OIDC_CLIENT_SECRET=…                                     # or OIDC_CLIENT_SECRET_FILE; leave out for a public client
+OIDC_LABEL=Authentik                                     # optional: button text (default: SSO)
+OIDC_AUTO_CREATE=true                                    # optional: create accounts for new users (default: off)
+OIDC_DEFAULT_ROLE=viewer                                 # optional: their role
+OIDC_GROUPS_CLAIM=groups                                 # optional: role from groups, see below
+OIDC_ADMIN_GROUPS=printer-admins
+OIDC_OPERATOR_GROUPS=makers
+OIDC_VIEWER_GROUPS=family
+OIDC_2FA=local                                           # optional: local (default) or provider, see below
+```
+
+- The flow is the authorization code flow with PKCE (S256), a `state` bound to the browser by
+  a cookie and a `nonce`; the ID token's signature (provider keys from discovery), issuer,
+  audience and expiry are checked. Only `https` issuers are accepted (`http` on localhost).
+- Provider accounts are matched by their stable subject (`sub`), **never by name or email**.
+  A user links one to an existing account in **Settings → Single sign-on** (password
+  required). With `OIDC_AUTO_CREATE=true`, a first sign-in creates an account without a
+  password named after `OIDC_USERNAME_CLAIM` (default `preferred_username`); a name already
+  used by an unlinked account is refused rather than taken over.
+- With `OIDC_GROUPS_CLAIM`, the role follows the groups at every sign-in (highest match wins;
+  from the ID token or the user info endpoint) and users in none of them are refused. The
+  last admin is never demoted.
+- `OIDC_2FA=local`: after the provider, the app still asks for the account's own second factor
+  (authenticator app or passkey) when it has one, and the admin's 2FA requirement applies.
+  `OIDC_2FA=provider`: the provider's sign-in is trusted to include MFA; neither is asked.
+- Password and passkey sign-in keep working. An account's last way to sign in can't be
+  unlinked or removed.
 
 #### Signing in through a reverse proxy (forward-auth)
 
@@ -290,7 +357,7 @@ GitHub Release, then builds, scans, pushes and attests the image. Repository pol
 | `SMTP_TLS` | `auto` | `auto` (implicit TLS on 465, required STARTTLS otherwise), `tls`, `starttls`, or `none` (relay on a trusted network only) |
 | `SMTP_USER` / `SMTP_PASSWORD` | — | SMTP login; `SMTP_PASSWORD_FILE` reads the password from a file |
 | `SMTP_FROM` | — | sender, e.g. `Bambu Controller <printers@example.com>` |
-| `PUBLIC_URL` | — | address of the app (`https://host[:port]`), used for links in emails |
+| `PUBLIC_URL` | — | address of the app (`https://host[:port]`), used for links in emails, the OIDC redirect URI and as the passkeys' host name |
 | `AUTH_PROXY_HEADER` | — | sign in by a reverse proxy's header (e.g. `Remote-User`); needs `AUTH_PROXY_TRUSTED` |
 | `AUTH_PROXY_TRUSTED` | — | proxy IP addresses / CIDR ranges allowed to set it, comma- or space-separated |
 | `AUTH_PROXY_AUTO_CREATE` | `false` | create accounts for unknown user names |
@@ -298,6 +365,15 @@ GitHub Release, then builds, scans, pushes and attests the image. Repository pol
 | `AUTH_PROXY_EMAIL_HEADER` | — | header with the email of created accounts (e.g. `Remote-Email`) |
 | `AUTH_PROXY_GROUPS_HEADER` | — | header with the user's groups (e.g. `Remote-Groups`); the role then follows them |
 | `AUTH_PROXY_ADMIN_GROUPS` / `AUTH_PROXY_OPERATOR_GROUPS` / `AUTH_PROXY_VIEWER_GROUPS` | — | groups giving each role (comma-separated) |
+| `OIDC_ISSUER` | — | OIDC provider (issuer URL); turns on single sign-on. Needs `OIDC_CLIENT_ID` and `PUBLIC_URL` |
+| `OIDC_CLIENT_ID` / `OIDC_CLIENT_SECRET` | — | client registered at the provider; `OIDC_CLIENT_SECRET_FILE` reads the secret from a file; no secret: public client (PKCE) |
+| `OIDC_SCOPES` | `openid profile email` | scopes requested (add the one carrying groups if your provider needs it) |
+| `OIDC_LABEL` | `SSO` | sign-in button text: *Sign in with …* |
+| `OIDC_USERNAME_CLAIM` | `preferred_username` | claim naming accounts it creates |
+| `OIDC_AUTO_CREATE` / `OIDC_DEFAULT_ROLE` | `false` / `viewer` | create accounts for new users, with this role |
+| `OIDC_GROUPS_CLAIM` | — | claim with the user's groups (e.g. `groups`); the role then follows them |
+| `OIDC_ADMIN_GROUPS` / `OIDC_OPERATOR_GROUPS` / `OIDC_VIEWER_GROUPS` | — | groups giving each role (comma-separated) |
+| `OIDC_2FA` | `local` | `local`: the app's own second factor is asked after the provider; `provider`: trust the provider's MFA |
 
 #### Secrets from files (`APP_SECRET_FILE`)
 
@@ -327,8 +403,9 @@ for findings, fixes, accepted risks, monitoring and the incident-response runboo
 - Built-in HTTPS and SMTP prefer the hybrid post-quantum key exchange `X25519MLKEM768`
   (falling back to X25519/P-256 for older clients). Behind a reverse proxy, enable it there.
 - Strict CSP and security headers, CSRF protection, rate limiting, account lockout, password
-  policy, optional two-factor authentication (TOTP), idle session timeout, session revocation
-  and a security audit log (Settings).
+  policy, optional two-factor authentication (TOTP or passkeys, can be required per role),
+  passkeys, OIDC single sign-on, idle session timeout, session revocation and a security
+  audit log (Settings).
 - API tokens are stored hashed, capped by their owner's current role, can't manage accounts or
   other tokens, and can expire or be revoked at any time.
 - Printer addresses are restricted to the local network; uploads are limited to `.3mf`/`.gcode`.

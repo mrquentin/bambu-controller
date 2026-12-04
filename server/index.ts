@@ -4,7 +4,9 @@ import { pruneAccountLinks, pruneLoginFailures, pruneSessions } from './auth.ts'
 import { buildApp } from './app.ts';
 import { config } from './config.ts';
 import { manager } from './manager.ts';
+import { pruneOidcStates } from './oidc.ts';
 import { pruneLoginChallenges } from './two-factor.ts';
+import { pruneWebauthnChallenges } from './webauthn.ts';
 
 const app = await buildApp();
 
@@ -13,6 +15,8 @@ const housekeeping = () => {
   pruneSessions();
   pruneAccountLinks();
   pruneLoginChallenges();
+  pruneWebauthnChallenges();
+  pruneOidcStates();
   pruneAudit();
   pruneLoginFailures();
   pruneApiTokens();
@@ -37,6 +41,13 @@ if (config.proxyAuth) {
   app.log.info(
     `Reverse-proxy sign-in on: ${config.proxyAuth.header} header trusted from ${config.proxyAuth.trusted.join(', ')}` +
       (config.proxyAuth.autoCreate ? ` (new accounts: ${config.proxyAuth.defaultRole})` : ''),
+  );
+}
+
+if (config.oidc) {
+  app.log.info(
+    `OIDC sign-in on: ${config.oidc.issuer} (redirect URI ${config.oidc.redirectUri}, second factor: ${config.oidc.twoFactor})` +
+      (config.oidc.autoCreate ? ` (new accounts: ${config.oidc.defaultRole})` : ''),
   );
 }
 

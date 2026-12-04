@@ -157,6 +157,18 @@ describe('configuration from environment variables', () => {
       assert.throws(() => loadConfig({ ...PROXY, AUTH_PROXY_GROUPS_HEADER: 'Remote-Groups' }), /needs at least one of/);
       assert.throws(() => loadConfig({ ...PROXY, AUTH_PROXY_EMAIL_HEADER: 'remote-user' }), /must differ from AUTH_PROXY_HEADER/);
     });
+
+    it('accepts its settings left at their defaults while off (as container templates fill them in)', () => {
+      const c = loadConfig({
+        AUTH_PROXY_HEADER: '', AUTH_PROXY_AUTO_CREATE: 'false', AUTH_PROXY_DEFAULT_ROLE: 'viewer',
+        OIDC_ISSUER: '', OIDC_LABEL: 'SSO', OIDC_SCOPES: 'openid profile email', OIDC_USERNAME_CLAIM: 'preferred_username',
+        OIDC_AUTO_CREATE: 'false', OIDC_DEFAULT_ROLE: 'viewer', OIDC_2FA: 'local',
+      });
+      assert.equal(c.proxyAuth, null);
+      assert.equal(c.oidc, null);
+      assert.throws(() => loadConfig({ AUTH_PROXY_DEFAULT_ROLE: 'admin' }), /AUTH_PROXY_DEFAULT_ROLE needs AUTH_PROXY_HEADER/);
+      assert.throws(() => loadConfig({ OIDC_2FA: 'provider' }), /OIDC_2FA needs OIDC_ISSUER/);
+    });
   });
 
   describe('APP_SECRET_FILE', () => {
