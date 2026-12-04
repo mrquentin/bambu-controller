@@ -55,12 +55,20 @@ Legend: ☐ todo · ◐ in progress · ☑ done
 
 - ☐ **Print queue**: queue `.3mf` files across printers, start the next one when a printer is
   idle and the plate was confirmed clear.
-- ☐ **Filament inventory**: spools (brand, color, weight left) linked to AMS trays, usage
-  subtracted per job from the 3mf metadata.
-- ☐ **Cost and energy per job**: filament cost and an optional kWh price in the statistics.
-- ☐ **3mf preview before printing**: plate thumbnails, estimated time / filament, AMS slot
-  mapping UI, plate selection for multi-plate projects.
-- ☐ **Timelapse gallery** linked to history entries.
+- ☑ **Filament inventory**: spools (brand, material, color, weight left, price) assigned to
+  AMS trays (RFID-tagged Bambu spools follow their tray), usage per slicer filament subtracted
+  when a job ends, from the 3mf `slice_info` (the printed share for failed jobs). Trays are
+  matched from the app's own start mapping, else the trays seen feeding, else material +
+  nearest color (branch `feat/printing-workflow`). Later: dual-nozzle (H2D) `ams_mapping2`.
+- ☑ **Cost and energy per job**: Settings → Costs (currency, price per kg, kWh price, power
+  draw per printer); costs written when a job ends, totals in the statistics (same branch).
+- ☑ **3mf preview before printing**: plate thumbnails and picker, estimated time / filament /
+  cost, AMS slot mapping suggested by material and color, model / nozzle mismatch warnings
+  (same branch).
+- ☑ **Timelapse gallery** across printers, each video linked to its history entry by listing
+  `/timelapse` at the job's start and end (same branch).
+- ☑ **Navigation dock**: a collapsible right-hand dock (toggle in the top bar) with Printers
+  (and each printer), History, Filament, Timelapses and Settings (same branch).
 
 ## 4. Monitoring
 

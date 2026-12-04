@@ -2,7 +2,7 @@ import { APP_TABLES, getSchemaVersion } from '../migrations.ts';
 import type { Database, Dialect, Param, Queryable, Row } from './types.ts';
 
 /** Tables whose `id` is generated (identity column on PostgreSQL, rowid on SQLite). */
-const IDENTITY_TABLES = ['users', 'printers', 'audit_log', 'print_jobs', 'push_subscriptions', 'api_tokens', 'passkeys', 'oidc_identities', 'notification_channels'];
+const IDENTITY_TABLES = ['users', 'printers', 'audit_log', 'print_jobs', 'push_subscriptions', 'api_tokens', 'passkeys', 'oidc_identities', 'notification_channels', 'spools', 'job_filaments'];
 
 /**
  * After rows were inserted with their ids (restore, copy), make new ids

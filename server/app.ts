@@ -16,6 +16,7 @@ import { accountRoutes, authRoutes } from './routes/auth.ts';
 import { backupRoutes } from './routes/backup.ts';
 import { channelRoutes } from './routes/channels.ts';
 import { controlRoutes } from './routes/control.ts';
+import { filamentRoutes } from './routes/filament.ts';
 import { MAX_UPLOAD_BYTES, fileRoutes } from './routes/files.ts';
 import { historyRoutes } from './routes/history.ts';
 import { integrationRoutes } from './routes/integrations.ts';
@@ -194,6 +195,7 @@ export async function buildApp() {
     await signedIn.register(fileRoutes);
     await signedIn.register(mediaRoutes);
     await signedIn.register(historyRoutes);
+    await signedIn.register(filamentRoutes);
     await signedIn.register(pushRoutes);
     await signedIn.register(jobRoutes);
     await signedIn.register(backupRoutes);

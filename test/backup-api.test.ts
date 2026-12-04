@@ -167,6 +167,16 @@ after(async () => {
   await app.close();
 });
 
+/** What a backup from before schema 8 lacks: spools, job filaments and the new printer / job columns. */
+function withoutSchema8(data: Record<string, unknown>) {
+  delete data.spools;
+  delete data.jobFilaments;
+  for (const printer of data.printers as Record<string, unknown>[]) delete printer.power_w;
+  for (const job of data.printJobs as Record<string, unknown>[]) {
+    for (const column of ['file_path', 'plate', 'estimated_s', 'used_g', 'filament_cost', 'energy_kwh', 'energy_cost', 'timelapse']) delete job[column];
+  }
+}
+
 describe('backup export', () => {
   it('is for admins only', async () => {
     const res = await call('operator', 'POST', '/api/backup/export', { passphrase: PASSPHRASE });
@@ -328,6 +338,7 @@ describe('backup import', () => {
       delete data.oidcIdentities;
       delete data.appSettings;
       delete data.notificationChannels;
+      withoutSchema8(data);
       for (const user of data.users as Record<string, unknown>[]) {
         delete user.totp_secret;
         delete user.totp_last_step;
@@ -356,6 +367,7 @@ describe('backup import', () => {
       delete data.oidcIdentities;
       delete data.appSettings;
       delete data.notificationChannels;
+      withoutSchema8(data);
       for (const user of data.users as Record<string, unknown>[]) delete user.webauthn_id;
       header.schemaVersion = 5;
     });

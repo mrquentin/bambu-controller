@@ -2,10 +2,12 @@ import { EventEmitter } from 'node:events';
 import { CameraHub } from './bambu/camera.ts';
 import { PrinterFtps } from './bambu/ftps.ts';
 import { JobObjectsCache } from './bambu/job-objects.ts';
+import { ProjectCache } from './bambu/project.ts';
 import { cameraKindFor } from './bambu/models.ts';
 import { PrinterConnection } from './bambu/printer.ts';
 import { db, type PrinterRow } from './db.ts';
 import { history } from './history.ts';
+import { JobUsage } from './job-usage.ts';
 import { notifyPrinterEvent } from './notify.ts';
 import { decrypt, encrypt, isEncrypted } from './secrets.ts';
 
@@ -19,6 +21,8 @@ export interface ManagedPrinter {
   ftps: PrinterFtps;
   /** Objects of the running print (skip objects). */
   jobObjects: JobObjectsCache;
+  /** Projects opened for the print preview. */
+  projects: ProjectCache;
 }
 
 export type PrinterInput = Omit<PrinterRow, 'id' | 'created_at'>;
@@ -59,10 +63,12 @@ class PrinterManager extends EventEmitter<PrinterManagerEvents> {
     const connection = new PrinterConnection(row);
     const camera = new CameraHub(() => ({ ...connection.row, kind: cameraKindFor(connection.row.model, connection.row.camera) }));
     const ftps = new PrinterFtps(() => connection.row);
-    this.printers.set(row.id, { connection, camera, ftps, jobObjects: new JobObjectsCache(ftps) });
+    this.printers.set(row.id, { connection, camera, ftps, jobObjects: new JobObjectsCache(ftps), projects: new ProjectCache(ftps) });
     // Its open job is loaded before the first report can arrive.
     await history.watch(connection);
     connection.on('event', (event) => void notifyPrinterEvent(connection.row, event));
+    connection.on('update', () => jobUsage.observe(connection.row.id, connection.state));
+    // (Stopped connections send no more reports: this listener goes with them.)
     connection.start();
     this.emit('added', this.printers.get(row.id)!);
   }
@@ -126,6 +132,7 @@ class PrinterManager extends EventEmitter<PrinterManagerEvents> {
     const all = [...this.printers.values()];
     this.printers.clear();
     await Promise.all(all.map((managed) => this.close(managed)));
+    jobUsage.stop();
   }
 
   /**
@@ -150,3 +157,10 @@ class PrinterManager extends EventEmitter<PrinterManagerEvents> {
 }
 
 export const manager = new PrinterManager();
+
+/** Filament used, costs and timelapses of the jobs the history records. */
+export const jobUsage = new JobUsage((id) => {
+  const managed = manager.get(id);
+  return managed && { row: managed.connection.row, state: managed.connection.state, files: managed.ftps };
+});
+jobUsage.follow(history);

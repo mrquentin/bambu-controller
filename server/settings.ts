@@ -1,4 +1,5 @@
-import { TWO_FACTOR_POLICIES, type LoginPolicy, type TwoFactorPolicy } from '../shared/api.ts';
+import { TWO_FACTOR_POLICIES, type CostSettings, type LoginPolicy, type TwoFactorPolicy } from '../shared/api.ts';
+import { validCostSettings } from '../shared/forms.ts';
 import { db } from './db.ts';
 
 /**
@@ -12,6 +13,10 @@ const SETTINGS = {
   require_2fa: {
     fallback: 'none' as TwoFactorPolicy,
     valid: (v: unknown): v is TwoFactorPolicy => TWO_FACTOR_POLICIES.includes(v as TwoFactorPolicy),
+  },
+  costs: {
+    fallback: { currency: 'EUR', filamentPerKg: null, energyPerKwh: null } as CostSettings,
+    valid: validCostSettings,
   },
 };
 export type SettingKey = keyof typeof SETTINGS;

@@ -22,7 +22,7 @@ import { vapidKeysFromJwk } from './webpush.ts';
 
 /**
  * Settings backups: printers, users (with their passkeys and linked OIDC accounts), API
- * tokens, print history, push subscriptions, notification channels and in-app settings in
+ * tokens, print history, filament spools, push subscriptions, notification channels and in-app settings in
  * one file, for host moves and APP_SECRET rotation.
  *
  * The file is JSON. A plain-text header says what it is (format version, the
@@ -56,12 +56,12 @@ const KEY_CHECK_LABEL = 'bambu-controller backup key check';
 // ---------------------------------------------------------------- tables
 
 /**
- * The columns a backup carries, per table, as of schema 6. A migration that
+ * The columns a backup carries, per table, as of schema 8. A migration that
  * adds or changes a column must update this list too, and keep backups from
  * older schemas (down to MIN_BACKUP_SCHEMA) restorable: fill the new column's
  * default for them before validating, and a new table sets `since` (test/backup-api.test.ts).
  */
-type Kind = 'int' | 'int?' | 'str' | 'str?';
+type Kind = 'int' | 'int?' | 'num' | 'num?' | 'str' | 'str?';
 interface Column {
   kind: Kind;
   /** Allowed values (strings). */
@@ -83,6 +83,7 @@ const int: Column = { kind: 'int' };
 const intOrNull: Column = { kind: 'int?' };
 const str: Column = { kind: 'str' };
 const strOrNull: Column = { kind: 'str?' };
+const num: Column = { kind: 'num' };
 
 const TABLES = {
   users: {
@@ -121,6 +122,7 @@ const TABLES = {
       camera: { kind: 'str', values: CAMERA_SETTINGS },
       tls_verify: int,
       created_at: int,
+      power_w: { kind: 'num?', since: 8 },
     },
   },
   printJobs: {
@@ -143,6 +145,51 @@ const TABLES = {
       print_error: intOrNull,
       paused_ms: int,
       paused_at: intOrNull,
+      file_path: { kind: 'str?', since: 8 },
+      plate: { kind: 'int?', since: 8 },
+      estimated_s: { kind: 'int?', since: 8 },
+      used_g: { kind: 'num?', since: 8 },
+      filament_cost: { kind: 'num?', since: 8 },
+      energy_kwh: { kind: 'num?', since: 8 },
+      energy_cost: { kind: 'num?', since: 8 },
+      timelapse: { kind: 'str?', since: 8 },
+    },
+  },
+  spools: {
+    name: 'spools',
+    since: 8,
+    columns: {
+      id: int,
+      name: strOrNull,
+      brand: strOrNull,
+      material: str,
+      color: str,
+      weight_g: num,
+      remaining_g: num,
+      price: { kind: 'num?' },
+      printer_id: intOrNull,
+      tray: intOrNull,
+      tag_uid: strOrNull,
+      notes: strOrNull,
+      created_at: int,
+      last_used_at: intOrNull,
+      archived_at: intOrNull,
+    },
+  },
+  jobFilaments: {
+    name: 'job_filaments',
+    since: 8,
+    columns: {
+      id: int,
+      job_id: int,
+      slot: int,
+      material: strOrNull,
+      color: strOrNull,
+      planned_g: num,
+      tray: intOrNull,
+      spool_id: intOrNull,
+      used_g: { kind: 'num?' },
+      cost: { kind: 'num?' },
     },
   },
   apiTokens: {
@@ -285,6 +332,8 @@ interface BackupData {
   oidcIdentities: Row[];
   appSettings: Row[];
   notificationChannels: Row[];
+  spools: Row[];
+  jobFilaments: Row[];
   /**
    * Fingerprint of the key recovery codes are hashed under: when it differs
    * from this server's (another APP_SECRET), the codes can't be checked and are
@@ -299,7 +348,7 @@ const TABLE_KEYS = Object.keys(TABLES) as TableKey[];
 /** Restore order (foreign keys: users and printers before the rows that point at them). */
 const INSERT_ORDER: TableKey[] = [
   'users', 'printers', 'printJobs', 'pushSubscriptions', 'apiTokens', 'recoveryCodes', 'passkeys', 'oidcIdentities', 'appSettings',
-  'notificationChannels',
+  'notificationChannels', 'spools', 'jobFilaments',
 ];
 const MAX_STRING = 64 * 1024;
 
@@ -402,6 +451,8 @@ async function readData(): Promise<BackupData> {
     oidcIdentities: select('oidcIdentities'),
     appSettings: select('appSettings'),
     notificationChannels: select('notificationChannels').map((c) => ({ ...c, settings: decrypt(String(c.settings)) })),
+    spools: select('spools'),
+    jobFilaments: select('jobFilaments'),
     recoveryKeyId: recoveryKeyId(),
     vapidKey,
   };
@@ -541,7 +592,12 @@ function validRow(table: Table, value: unknown, where: string, schemaVersion: nu
     const v = row[name];
     const nullable = column.kind.endsWith('?');
     if (v === null && nullable) continue;
-    if (column.kind.startsWith('int') ? !Number.isSafeInteger(v) : typeof v !== 'string' || v.length > MAX_STRING) {
+    const wrong = column.kind.startsWith('int')
+      ? !Number.isSafeInteger(v)
+      : column.kind.startsWith('num')
+        ? typeof v !== 'number' || !Number.isFinite(v)
+        : typeof v !== 'string' || v.length > MAX_STRING;
+    if (wrong) {
       throw invalid(`${where}.${name} has the wrong type`);
     }
     if (column.values && !column.values.includes(v as string)) throw invalid(`${where}.${name} has an unknown value`);
@@ -633,7 +689,7 @@ async function insertData(tx: Queryable, data: BackupData) {
   {
     // Children first; the audit log is kept (it belongs to this server).
     for (const table of [
-      'notification_channels', 'sessions', 'account_links', 'login_challenges', 'webauthn_challenges', 'oidc_states', 'recovery_codes', 'passkeys',
+      'job_filaments', 'spools', 'notification_channels', 'sessions', 'account_links', 'login_challenges', 'webauthn_challenges', 'oidc_states', 'recovery_codes', 'passkeys',
       'oidc_identities', 'app_settings', 'api_tokens', 'push_subscriptions', 'print_jobs', 'printers', 'users',
     ]) {
       await tx.exec(`DELETE FROM ${table}`);

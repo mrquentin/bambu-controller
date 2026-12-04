@@ -1,5 +1,5 @@
-import type { EventEmitter } from 'node:events';
-import type { HistoryStats, JobPage, JobStats, JobStatus, PrintJob } from '../shared/api.ts';
+import { EventEmitter } from 'node:events';
+import type { HistoryStats, JobFilament, JobPage, JobStats, JobStatus, PrintJob } from '../shared/api.ts';
 import { jobActive, jobEnded } from '../shared/printer.ts';
 import { jobSnapshot, type JobSnapshot, type PrinterEvent } from './bambu/job-events.ts';
 import { db, type PrinterRow } from './db.ts';
@@ -39,6 +39,20 @@ export interface PrintJobRow {
   print_error: number | null;
   paused_ms: number;
   paused_at: number | null;
+  file_path: string | null;
+  plate: number | null;
+  estimated_s: number | null;
+  used_g: number | null;
+  filament_cost: number | null;
+  energy_kwh: number | null;
+  energy_cost: number | null;
+  timelapse: string | null;
+}
+
+/** A row was opened for a new job, or an open one was closed (job-usage.ts follows these). */
+export interface HistoryEvents {
+  opened: [{ jobId: number; printerId: number; observedMidway: boolean; task: string | null }];
+  closed: [{ jobId: number; printerId: number; status: JobStatus }];
 }
 
 /** Minimal view of a `PrinterConnection` (keeps the recorder testable). */
@@ -77,6 +91,9 @@ export class HistoryRecorder {
   private open = new Map<number, OpenJob>();
   private listeners = new Map<number, { target: WatchedPrinter; onEvent: (e: PrinterEvent) => void; onUpdate: () => void }>();
   private queue: Promise<void> = Promise.resolve();
+
+  /** Emitted once the row is written. */
+  readonly events = new EventEmitter<HistoryEvents>();
 
   /** `clock` is injectable so tests can replay reports at chosen times. */
   private clock: () => number;
@@ -256,6 +273,7 @@ export class HistoryRecorder {
       percent: job.percent,
       seenActive: true,
     });
+    this.events.emit('opened', { jobId: created!.id, printerId: printer.id, observedMidway, task: job.task });
   }
 
   /** Track pause/resume from the reported state; pause time is folded into paused_ms on resume. */
@@ -332,6 +350,7 @@ export class HistoryRecorder {
       await db.run('UPDATE print_jobs SET last_percent = 100, last_layer = COALESCE(total_layers, last_layer) WHERE id = ?', job.id);
     }
     await db.run('UPDATE print_jobs SET status = ?, ended_at = ?, paused_at = NULL WHERE id = ?', status, endedAt, job.id);
+    this.events.emit('closed', { jobId: job.id, printerId, status });
   }
 }
 
@@ -359,7 +378,46 @@ function toJob(r: PrintJobRow & { current_name: string | null }, now: number): P
     printError: r.print_error,
     pausedMs,
     durationMs: Math.max(0, end - r.started_at - pausedMs),
+    plate: r.plate,
+    estimatedS: r.estimated_s,
+    usedG: r.used_g,
+    filamentCost: r.filament_cost,
+    energyKwh: r.energy_kwh,
+    energyCost: r.energy_cost,
+    timelapse: r.timelapse,
+    filaments: [],
   };
+}
+
+/** Filaments of these jobs, by job id. */
+async function jobFilaments(ids: number[]): Promise<Map<number, JobFilament[]>> {
+  const out = new Map<number, JobFilament[]>();
+  if (!ids.length) return out;
+  const rows = await db.all<{
+    job_id: number; slot: number; material: string | null; color: string | null; planned_g: number; used_g: number | null;
+    tray: number | null; spool_id: number | null; spool_name: string | null; brand: string | null; cost: number | null;
+  }>(
+    `SELECT f.job_id, f.slot, f.material, f.color, f.planned_g, f.used_g, f.tray, f.spool_id, s.name AS spool_name, s.brand, f.cost
+     FROM job_filaments f LEFT JOIN spools s ON s.id = f.spool_id
+     WHERE f.job_id IN (${ids.map(() => '?').join(', ')}) ORDER BY f.job_id, f.slot`,
+    ...ids,
+  );
+  for (const r of rows) {
+    let list = out.get(r.job_id);
+    if (!list) out.set(r.job_id, (list = []));
+    list.push({
+      slot: r.slot,
+      material: r.material,
+      color: r.color,
+      plannedG: r.planned_g,
+      usedG: r.used_g,
+      tray: r.tray,
+      spoolId: r.spool_id,
+      spoolName: r.spool_id === null ? null : (r.spool_name ?? r.brand),
+      cost: r.cost,
+    });
+  }
+  return out;
 }
 
 export async function listJobs(options: { printerId?: number; limit: number; offset: number }, now = Date.now()): Promise<JobPage> {
@@ -373,7 +431,8 @@ export async function listJobs(options: { printerId?: number; limit: number; off
     options.offset,
   );
   const { total } = (await db.get<{ total: number }>(`SELECT COUNT(*) AS total FROM print_jobs j ${where}`, ...params))!;
-  return { jobs: rows.map((r) => toJob(r, now)), total };
+  const filaments = await jobFilaments(rows.map((r) => r.id));
+  return { jobs: rows.map((r) => ({ ...toJob(r, now), filaments: filaments.get(r.id) ?? [] })), total };
 }
 
 /** Jobs outlive their printer, so this asks the table rather than the live printers. */
@@ -390,13 +449,36 @@ export async function deleteJob(id: number): Promise<boolean> {
 }
 
 function emptyStats(): JobStats {
-  return { total: 0, byStatus: { running: 0, paused: 0, finished: 0, failed: 0, interrupted: 0 }, successRate: null, printTimeMs: 0 };
+  return {
+    total: 0,
+    byStatus: { running: 0, paused: 0, finished: 0, failed: 0, interrupted: 0 },
+    successRate: null,
+    printTimeMs: 0,
+    usedG: 0,
+    filamentCost: 0,
+    energyKwh: 0,
+    energyCost: 0,
+  };
 }
 
-function addStatusRow(stats: JobStats, r: { status: JobStatus; n: number; ms: number | null }) {
+interface StatusRow {
+  status: JobStatus;
+  n: number;
+  ms: number | null;
+  used_g: number | null;
+  filament_cost: number | null;
+  energy_kwh: number | null;
+  energy_cost: number | null;
+}
+
+function addStatusRow(stats: JobStats, r: StatusRow) {
   if (r.status in stats.byStatus) stats.byStatus[r.status] += r.n;
   stats.total += r.n;
   stats.printTimeMs += r.ms ?? 0;
+  stats.usedG += r.used_g ?? 0;
+  stats.filamentCost += r.filament_cost ?? 0;
+  stats.energyKwh += r.energy_kwh ?? 0;
+  stats.energyCost += r.energy_cost ?? 0;
   const decided = stats.byStatus.finished + stats.byStatus.failed;
   stats.successRate = decided ? stats.byStatus.finished / decided : null;
 }
@@ -404,10 +486,12 @@ function addStatusRow(stats: JobStats, r: { status: JobStatus; n: number; ms: nu
 /** Totals, plus a breakdown per printer (jobs of removed printers are grouped by their name). */
 export async function jobStats(printerId?: number): Promise<HistoryStats> {
   const where = printerId === undefined ? '' : 'WHERE j.printer_id = ?';
-  const rows = await db.all<{ printer_id: number | null; name: string; status: JobStatus; n: number; ms: number | null }>(
+  const rows = await db.all<StatusRow & { printer_id: number | null; name: string }>(
     `SELECT j.printer_id, COALESCE(p.name, j.printer_name) AS name, j.status, COUNT(*) AS n,
        SUM(CASE WHEN j.ended_at IS NOT NULL AND j.ended_at - j.started_at - j.paused_ms > 0
-                THEN j.ended_at - j.started_at - j.paused_ms ELSE 0 END) AS ms
+                THEN j.ended_at - j.started_at - j.paused_ms ELSE 0 END) AS ms,
+       SUM(j.used_g) AS used_g, SUM(j.filament_cost) AS filament_cost,
+       SUM(j.energy_kwh) AS energy_kwh, SUM(j.energy_cost) AS energy_cost
      FROM print_jobs j LEFT JOIN printers p ON p.id = j.printer_id
      ${where} GROUP BY j.printer_id, COALESCE(p.name, j.printer_name), j.status`,
     ...(printerId === undefined ? [] : [printerId]),

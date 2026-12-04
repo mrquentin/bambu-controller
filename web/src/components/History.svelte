@@ -2,8 +2,10 @@
   import { onMount, untrack } from 'svelte';
   import { api } from '../lib/api';
   import { printerPage } from '../../../shared/pages.ts';
-  import { jobOpen, type HistoryStats, type JobPage, type PrintJob } from '../../../shared/api.ts';
+  import { jobOpen, type CostsInfo, type HistoryStats, type JobPage, type PrintJob } from '../../../shared/api.ts';
   import { formatMs, formatRate, jobProgress, jobStatusInfo } from '../lib/history';
+  import { formatGrams, formatKwh, formatMoney, totalCost } from '../lib/filament';
+  import MediaViewer from './MediaViewer.svelte';
   import { toast, toastError } from '../lib/toast.svelte';
   import { formatDate, t } from '../lib/i18n.svelte';
   import { confirmAction } from '../lib/confirm.svelte';
@@ -23,6 +25,21 @@
   let total = $state(0);
   let error = $state<string | null>(null);
   let loadingMore = $state(false);
+  let currency = $state('EUR');
+  let playing = $state<{ printerId: number; name: string; index: number } | null>(null);
+
+  const statCost = $derived(stats ? totalCost(stats.filamentCost || null, stats.energyCost || null) : null);
+
+  function play(job: PrintJob) {
+    if (job.printerId === null || !job.timelapse) return;
+    playing = { printerId: job.printerId, name: job.timelapse.split('/').pop()!, index: 0 };
+  }
+
+  function filamentTitle(job: PrintJob) {
+    return job.filaments
+      .map((f) => `${f.material ?? '?'} ${formatGrams(f.usedG ?? f.plannedG)}${f.spoolName ? ` · ${f.spoolName}` : ''}`)
+      .join('\n');
+  }
 
   /** Reload stats and every job shown so far (keeps "load more" pages). */
   async function load() {
@@ -73,6 +90,7 @@
   }
 
   onMount(() => {
+    api<CostsInfo>('/api/costs').then((c) => (currency = c.currency)).catch(() => {});
     const timer = setInterval(load, 30_000);
     return () => clearInterval(timer);
   });
@@ -96,6 +114,9 @@
       <div class="card tile">
         <span class="muted small">{t('history.prints')}</span>
         <strong>{stats.total}</strong>
+        {#if stats.byStatus.interrupted}
+          <span class="muted small" title={t('history.outcomeUnknown')}>{t('history.interruptedCount', { count: stats.byStatus.interrupted })}</span>
+        {/if}
       </div>
       <div class="card tile">
         <span class="muted small">{t('history.successRate')}</span>
@@ -107,9 +128,13 @@
         <strong>{formatMs(stats.printTimeMs)}</strong>
       </div>
       <div class="card tile">
-        <span class="muted small">{t('history.interrupted')}</span>
-        <strong>{stats.byStatus.interrupted}</strong>
-        <span class="muted small">{t('history.outcomeUnknown')}</span>
+        <span class="muted small">{t('history.filamentUsed')}</span>
+        <strong>{formatGrams(stats.usedG)}</strong>
+      </div>
+      <div class="card tile">
+        <span class="muted small">{t('history.cost')}</span>
+        <strong>{formatMoney(statCost, currency)}</strong>
+        {#if stats.energyKwh > 0}<span class="muted small">{t('history.costSplit', { filament: formatMoney(stats.filamentCost, currency), energy: formatKwh(stats.energyKwh) })}</span>{/if}
       </div>
     </section>
 
@@ -118,7 +143,7 @@
         <header style="margin:0"><h2>{t('history.perPrinter')}</h2></header>
         <table class="per-printer">
           <thead>
-            <tr><th>{t('history.printer')}</th><th>{t('history.prints')}</th><th>{t('history.success')}</th><th>{t('history.printTime')}</th></tr>
+            <tr><th>{t('history.printer')}</th><th>{t('history.prints')}</th><th>{t('history.success')}</th><th>{t('history.printTime')}</th><th>{t('history.filament')}</th><th>{t('history.cost')}</th></tr>
           </thead>
           <tbody>
             {#each stats.printers as p (p.printerId ?? `name:${p.printerName}`)}
@@ -130,6 +155,8 @@
                 <td>{p.total}</td>
                 <td>{formatRate(p.successRate)}</td>
                 <td>{formatMs(p.printTimeMs)}</td>
+                <td>{formatGrams(p.usedG)}</td>
+                <td>{formatMoney(totalCost(p.filamentCost || null, p.energyCost || null), currency)}</td>
               </tr>
             {/each}
           </tbody>
@@ -147,7 +174,7 @@
       {:else}
         <table class="jobs">
           <thead>
-            <tr><th>{t('history.job')}</th><th>{t('history.status')}</th><th>{t('history.started')}</th><th>{t('history.duration')}</th><th>{t('history.layers')}</th><th></th></tr>
+            <tr><th>{t('history.job')}</th><th>{t('history.status')}</th><th>{t('history.started')}</th><th>{t('history.duration')}</th><th>{t('history.layers')}</th><th>{t('history.filament')}</th><th>{t('history.cost')}</th><th></th></tr>
           </thead>
           <tbody>
             {#each jobs as job (job.id)}
@@ -166,7 +193,21 @@
                   {#if job.pausedMs >= 60_000}<div class="muted small">{t('history.paused', { duration: formatMs(job.pausedMs) })}</div>{/if}
                 </td>
                 <td class="small" data-label={t('history.layers')}>{jobProgress(job)}</td>
+                <td class="small" data-label={t('history.filament')} title={filamentTitle(job) || undefined}>
+                  {#if job.filaments.length}
+                    <span class="swatches">
+                      {#each job.filaments as f (f.slot)}<span class="swatch" style="background:{f.color ?? 'transparent'}"></span>{/each}
+                    </span>
+                  {/if}
+                  {job.usedG !== null ? formatGrams(job.usedG) : job.filaments.length ? `≈ ${formatGrams(job.filaments.reduce((n, f) => n + f.plannedG, 0))}` : '—'}
+                </td>
+                <td class="small" data-label={t('history.cost')} title={job.energyKwh !== null ? formatKwh(job.energyKwh) : undefined}>
+                  {formatMoney(totalCost(job.filamentCost, job.energyCost), currency)}
+                </td>
                 <td class="actions">
+                  {#if job.timelapse && job.printerId !== null}
+                    <button class="small ghost" onclick={() => play(job)} aria-label={t('history.playTimelapse')} title={t('history.playTimelapse')}>▶</button>
+                  {/if}
                   {#if !jobOpen(job.status) && can('operator')}
                     <button class="small ghost" onclick={() => remove(job)} aria-label={t('history.deleteEntry')} title={t('history.deleteEntry')}>✕</button>
                   {/if}
@@ -183,10 +224,30 @@
   </div>
 {/if}
 
+{#if playing}
+  <MediaViewer printerId={playing.printerId} dir="/timelapse" items={[playing.name]} bind:index={playing.index} onClose={() => (playing = null)} />
+{/if}
+
 <style>
+  .swatches {
+    display: inline-flex;
+    gap: 2px;
+    vertical-align: middle;
+    margin-right: 4px;
+  }
+  .swatch {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    border: 1px solid var(--border);
+    display: inline-block;
+  }
+  .actions {
+    white-space: nowrap;
+  }
   .tiles {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(5, minmax(0, 1fr));
     gap: 16px;
   }
   .tile {
@@ -210,6 +271,11 @@
   }
   .history section > button {
     align-self: center;
+  }
+  @media (max-width: 1100px) {
+    .tiles {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
   }
   @media (max-width: 900px) {
     .tiles {

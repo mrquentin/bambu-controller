@@ -1,0 +1,375 @@
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import type { CostsInfo, PrinterTrays, Spool } from '../../../shared/api.ts';
+  import { printerPage } from '../../../shared/pages.ts';
+  import { trayLabel } from '../../../shared/printer.ts';
+  import { api } from '../lib/api';
+  import { confirmAction } from '../lib/confirm.svelte';
+  import { formatGrams, formatMoney } from '../lib/filament';
+  import { formatDate, formatTimeAgo, t } from '../lib/i18n.svelte';
+  import { can } from '../lib/session.svelte';
+  import { toast, toastError } from '../lib/toast.svelte';
+  import Icon from '../components/Icon.svelte';
+  import SpoolForm from '../components/SpoolForm.svelte';
+
+  let spools = $state<Spool[] | null>(null);
+  let printers = $state<PrinterTrays[]>([]);
+  let costs = $state<CostsInfo | null>(null);
+  let error = $state<string | null>(null);
+  let showArchived = $state(false);
+  let editing = $state<Spool | null | 'new'>(null);
+
+  const currency = $derived(costs?.currency ?? 'EUR');
+  const active = $derived((spools ?? []).filter((s) => s.archivedAt === null));
+  const archived = $derived((spools ?? []).filter((s) => s.archivedAt !== null));
+  const shown = $derived(showArchived ? archived : active);
+  const leftG = $derived(active.reduce((sum, s) => sum + s.remainingG, 0));
+  const priced = $derived(active.filter((s) => s.price !== null && s.weightG > 0));
+  const value = $derived(priced.length ? priced.reduce((sum, s) => sum + (s.price! * s.remainingG) / s.weightG, 0) : null);
+  const low = $derived(active.filter((s) => s.remainingG / s.weightG < 0.15).length);
+
+  async function load() {
+    try {
+      const [s, p] = await Promise.all([api<Spool[]>('/api/spools'), api<PrinterTrays[]>('/api/filament/trays')]);
+      spools = s;
+      printers = p;
+      error = null;
+    } catch (err) {
+      error = (err as Error).message;
+    }
+  }
+
+  onMount(() => {
+    load();
+    api<CostsInfo>('/api/costs').then((c) => (costs = c)).catch(() => {});
+    const timer = setInterval(load, 20_000);
+    return () => clearInterval(timer);
+  });
+
+  async function place(spoolId: number | null, printerId: number, tray: number, current: number | null) {
+    try {
+      if (spoolId === null) {
+        if (current !== null) await api(`/api/spools/${current}/location`, { method: 'PUT', body: { printerId: null, tray: null } });
+      } else {
+        await api(`/api/spools/${spoolId}/location`, { method: 'PUT', body: { printerId, tray } });
+      }
+      toast(t('spools.placed'), 'success');
+    } catch (err) {
+      toastError(err);
+    }
+    load();
+  }
+
+  async function remove(spool: Spool) {
+    const ok = await confirmAction({
+      title: t('spools.confirmDeleteTitle'),
+      message: t('spools.confirmDelete', { name: spoolName(spool) }),
+      confirmLabel: t('common.delete'),
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await api(`/api/spools/${spool.id}`, { method: 'DELETE' });
+      toast(t('spools.deleted'), 'success');
+      load();
+    } catch (err) {
+      toastError(err);
+    }
+  }
+
+  function spoolName(s: Pick<Spool, 'name' | 'brand' | 'material'>) {
+    return [s.brand, s.name].filter(Boolean).join(' ') || s.material;
+  }
+
+  const pct = (s: Pick<Spool, 'remainingG' | 'weightG'>) => Math.max(0, Math.min(100, (s.remainingG / s.weightG) * 100));
+
+  function location(s: Spool) {
+    if (s.printerId === null || s.tray === null) return null;
+    return `${s.printerName ?? '?'} · ${trayLabel(s.tray)}`;
+  }
+</script>
+
+<div class="container stack">
+  <div class="row">
+    <h1>{t('filament.title')}</h1>
+    <span class="spacer"></span>
+    {#if can('operator')}
+      <button class="primary" onclick={() => (editing = 'new')}><Icon name="plus" size={16} /> {t('spools.add')}</button>
+    {/if}
+  </div>
+
+  {#if error}<div class="alert error">{error}</div>{/if}
+
+  {#if spools === null && !error}
+    <div class="empty">{t('common.loading')}</div>
+  {:else if spools}
+    <section class="tiles">
+      <div class="card tile">
+        <span class="muted small">{t('filament.activeSpools')}</span>
+        <strong>{active.length}</strong>
+        {#if low}<span class="small tone-warn">{t('filament.low', { count: low })}</span>{/if}
+      </div>
+      <div class="card tile">
+        <span class="muted small">{t('filament.left')}</span>
+        <strong>{formatGrams(leftG)}</strong>
+      </div>
+      <div class="card tile">
+        <span class="muted small">{t('filament.value')}</span>
+        <strong>{formatMoney(value, currency)}</strong>
+      </div>
+    </section>
+
+    <section class="card stack">
+      <header style="margin:0"><h2>{t('filament.loaded')}</h2></header>
+      {#if printers.length === 0}
+        <p class="muted small" style="margin:0">{t('filament.noPrinters')}</p>
+      {/if}
+      {#each printers as p (p.printerId)}
+        <div class="stack printer">
+          <div class="row">
+            <a href={printerPage(p.printerId)}><b>{p.printerName}</b></a>
+            {#if !p.online}<span class="badge tone-muted">{t('connection.offline')}</span>{/if}
+          </div>
+          {#if p.trays.length === 0}
+            <p class="muted small" style="margin:0">{p.online ? t('filament.noTrays') : t('filament.offlineTrays')}</p>
+          {:else}
+            <div class="trays">
+              {#each p.trays as tray (tray.tray)}
+                {@const spool = tray.spool}
+                <div class="tray">
+                  <div class="row tray-head">
+                    <span class="swatch" style="background:{tray.color ?? 'transparent'}"></span>
+                    <b>{tray.label}</b>
+                    <span class="muted small">{tray.material ?? t('ams.empty')}</span>
+                    {#if tray.remainPercent !== null}<span class="spacer"></span><span class="muted small">{t('unit.percent', { value: tray.remainPercent })}</span>{/if}
+                  </div>
+                  {#if spool}
+                    <div class="small spool-line" title={spoolName(spool)}>
+                      <span class="swatch small-swatch" style="background:{spool.color}"></span>
+                      <span class="ellipsis">{spoolName(spool)}</span>
+                    </div>
+                    <div class="progress thin"><div style="width:{pct(spool)}%"></div></div>
+                    <span class="muted small">{t('filament.ofWeight', { left: formatGrams(spool.remainingG), total: formatGrams(spool.weightG) })}</span>
+                  {:else}
+                    <span class="muted small">{t('filament.noSpool')}</span>
+                  {/if}
+                  {#if can('operator')}
+                    <select
+                      aria-label={t('filament.assign', { tray: tray.label })}
+                      value={spool?.id ?? ''}
+                      onchange={(e) => {
+                        const v = (e.currentTarget as HTMLSelectElement).value;
+                        place(v === '' ? null : Number(v), p.printerId, tray.tray, spool?.id ?? null);
+                      }}
+                    >
+                      <option value="">{t('filament.noSpoolOption')}</option>
+                      {#each active as s (s.id)}
+                        <option value={s.id}>
+                          {spoolName(s)} · {s.material} · {formatGrams(s.remainingG)}{location(s) && s.id !== spool?.id ? ` (${location(s)})` : ''}
+                        </option>
+                      {/each}
+                    </select>
+                  {/if}
+                </div>
+              {/each}
+            </div>
+          {/if}
+        </div>
+      {/each}
+      <p class="muted small" style="margin:0">{t('filament.loadedHint')}</p>
+    </section>
+
+    <section class="card stack">
+      <header style="margin:0">
+        <h2>{t('filament.spools')}</h2>
+        <div class="row">
+          <button class="small" class:active={!showArchived} onclick={() => (showArchived = false)}>{t('filament.active', { count: active.length })}</button>
+          <button class="small" class:active={showArchived} onclick={() => (showArchived = true)}>{t('filament.archived', { count: archived.length })}</button>
+        </div>
+      </header>
+      {#if shown.length === 0}
+        <p class="muted small" style="margin:0">{showArchived ? t('filament.noArchived') : t('filament.none')}</p>
+      {:else}
+        <table class="spools">
+          <thead>
+            <tr>
+              <th>{t('filament.spool')}</th>
+              <th>{t('filament.remaining')}</th>
+              <th>{t('filament.price')}</th>
+              <th>{t('filament.location')}</th>
+              <th>{t('filament.lastUsed')}</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody>
+            {#each shown as s (s.id)}
+              <tr>
+                <td class="what">
+                  <span class="swatch" style="background:{s.color}" title={s.color}></span>
+                  <span class="stack" style="gap:0">
+                    <b>{spoolName(s)}</b>
+                    <span class="muted small">{s.material}{s.tagUid ? ' · RFID' : ''}</span>
+                  </span>
+                </td>
+                <td data-label={t('filament.remaining')}>
+                  <div class="progress thin" class:low={pct(s) < 15}><div style="width:{pct(s)}%"></div></div>
+                  <span class="small">{t('filament.ofWeight', { left: formatGrams(s.remainingG), total: formatGrams(s.weightG) })}</span>
+                </td>
+                <td class="small" data-label={t('filament.price')}>{s.price === null ? '—' : formatMoney(s.price, currency)}</td>
+                <td class="small" data-label={t('filament.location')}>{location(s) ?? '—'}</td>
+                <td class="small" data-label={t('filament.lastUsed')} title={s.lastUsedAt ? formatDate(s.lastUsedAt) : undefined}>
+                  {s.lastUsedAt ? formatTimeAgo(s.lastUsedAt) : t('common.never')}
+                </td>
+                <td class="actions">
+                  {#if can('operator')}
+                    <button class="small" onclick={() => (editing = s)}>{t('common.edit')}</button>
+                    <button class="small ghost" onclick={() => remove(s)} title={t('common.delete')} aria-label={t('common.delete')}>✕</button>
+                  {/if}
+                </td>
+              </tr>
+            {/each}
+          </tbody>
+        </table>
+      {/if}
+    </section>
+  {/if}
+</div>
+
+{#if editing !== null}
+  <SpoolForm
+    spool={editing === 'new' ? null : editing}
+    {currency}
+    onClose={() => (editing = null)}
+    onDone={() => {
+      editing = null;
+      load();
+    }}
+  />
+{/if}
+
+<style>
+  .tiles {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 16px;
+  }
+  .tile {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .tile strong {
+    font-size: 1.5rem;
+    font-weight: 600;
+  }
+  .printer + .printer {
+    border-top: 1px solid var(--border);
+    padding-top: 12px;
+  }
+  .trays {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(200px, 100%), 1fr));
+    gap: 10px;
+  }
+  .tray {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg-2);
+    min-width: 0;
+  }
+  .tray-head {
+    flex-wrap: nowrap;
+  }
+  .tray select {
+    width: 100%;
+    font-size: 0.85rem;
+    padding: 6px 8px;
+  }
+  .spool-line {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+  .ellipsis {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .swatch {
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    border: 2px solid var(--border);
+    flex: none;
+    display: inline-block;
+  }
+  .small-swatch {
+    width: 12px;
+    height: 12px;
+    border-width: 1px;
+  }
+  .progress.thin {
+    height: 6px;
+    margin-bottom: 2px;
+  }
+  .progress.low > div {
+    background: var(--warn);
+  }
+  .what {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .spools td {
+    vertical-align: middle;
+  }
+  .spools td:nth-child(2) {
+    min-width: 140px;
+  }
+  .actions {
+    text-align: right;
+    white-space: nowrap;
+  }
+  .actions > * {
+    margin-left: 4px;
+  }
+  @media (max-width: 700px) {
+    .tiles {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .spools thead {
+      display: none;
+    }
+    .spools tr {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      gap: 4px 8px;
+      padding: 10px 0;
+      border-bottom: 1px solid var(--border);
+    }
+    .spools td {
+      border-bottom: none;
+      padding: 0 4px;
+    }
+    .spools td.what {
+      grid-column: 1;
+    }
+    .spools td.actions {
+      grid-column: 2;
+      grid-row: 1;
+    }
+    .spools td[data-label] {
+      grid-column: 1 / -1;
+      color: var(--muted);
+    }
+    .spools td[data-label]:not(:nth-child(2))::before {
+      content: attr(data-label) ': ';
+    }
+  }
+</style>
