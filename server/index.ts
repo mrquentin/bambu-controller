@@ -1,3 +1,4 @@
+import { pruneApiTokenFailures, pruneApiTokens } from './api-tokens.ts';
 import { pruneAudit } from './audit.ts';
 import { pruneAccountLinks, pruneLoginFailures, pruneSessions } from './auth.ts';
 import { buildApp } from './app.ts';
@@ -12,6 +13,8 @@ const housekeeping = () => {
   pruneAccountLinks();
   pruneAudit();
   pruneLoginFailures();
+  pruneApiTokens();
+  pruneApiTokenFailures();
 };
 housekeeping();
 setInterval(housekeeping, 15 * 60 * 1000).unref();

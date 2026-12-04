@@ -22,6 +22,8 @@ no cloud, no account, just your printers.
 - ⊘ Skip objects of a running print: tap parts on the plate image or pick them from a list
 - ⌨ G-code console and command log, firmware info, raw status JSON
 - 🔔 Push notifications (browser / installed app) when a print finishes, fails, pauses or raises an HMS alert
+- 🔑 Versioned REST API (`/api/v1`) with personal API tokens for scripts and Home Assistant;
+  see [docs/API.md](docs/API.md)
 - 🌐 English and French interface, following the browser language (can be changed in Settings)
 
 The protocol details were recovered by reverse engineering the LanBu Android app; see
@@ -52,7 +54,7 @@ Each account has a role; each role can do everything the previous one can:
 
 | Role | Can |
 |---|---|
-| **Viewer** | watch printers: status, camera, files, history; manage their own password, sessions and notifications |
+| **Viewer** | watch printers: status, camera, files, history; manage their own password, sessions, API tokens and notifications |
 | **Operator** | also control printers: commands, start / pause / stop prints, uploads, deletions, G-code console |
 | **Admin** | also add, edit and remove printers, manage users and read the security log |
 
@@ -65,6 +67,10 @@ Admins manage accounts in **Settings → Administration** (account menu, top rig
   forgot their password. Using it signs that account out everywhere.
 - Accounts can also be created directly with a password, and roles changed at any time
   (applies to open sessions immediately). There is always at least one admin.
+
+Each user can create **API tokens** (Settings → API tokens) for scripts and integrations such
+as Home Assistant, with a role up to their own and an optional expiry; admins can revoke any
+token. See [docs/API.md](docs/API.md) for the endpoints, the compatibility policy and examples.
 
 Each account can have an **email address** (Settings → Profile; admins can set it too). It
 signs in like the username and must be unique.
@@ -223,6 +229,8 @@ for findings, fixes, accepted risks, monitoring and the incident-response runboo
 - Access codes are encrypted at rest (AES-256-GCM) and never sent to the browser.
 - Strict CSP and security headers, CSRF protection, rate limiting, account lockout, password
   policy, idle session timeout, session revocation and a security audit log (Settings).
+- API tokens are stored hashed, capped by their owner's current role, can't manage accounts or
+  other tokens, and can expire or be revoked at any time.
 - Printer addresses are restricted to the local network; uploads are limited to `.3mf`/`.gcode`.
 - Every user has full control over every printer. Don't expose the app to the internet
   without HTTPS (and ideally a reverse proxy with SSO/MFA in front).

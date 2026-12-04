@@ -30,6 +30,18 @@ export const ACCOUNT_LINK = {
   resetHours: 24,
 };
 
+/** Personal API tokens (see ApiTokenInfo). */
+export const API_TOKEN = {
+  name: { maxLength: 64 },
+  /** Lifetimes a user can pick, in days; no expiry is also allowed. */
+  expiryDays: [7, 30, 90, 365] as const,
+  defaultExpiryDays: 90,
+  /** Per account. */
+  maxPerUser: 25,
+  /** Every token starts with this, so secret scanners and people can tell what it is. */
+  prefix: 'bc_',
+};
+
 export const PRINTER = {
   name: { maxLength: 64 },
   serial: { minLength: 6, maxLength: 32 },

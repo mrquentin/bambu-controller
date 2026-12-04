@@ -11,8 +11,10 @@ Legend: ☐ todo · ◐ in progress · ☑ done
   password reset links (v0.6.0); account menu, Settings sections, optional email with SMTP
   (sign in by email, "Forgot password?", emailed invitations) (branch `feat/settings-sections`).
   Later: limit accounts to some printers; optional open self-registration with a default role.
-- ☐ **API tokens and a versioned REST API**: scoped bearer tokens for scripts and Home
-  Assistant; treat `shared/api.ts` as a contract (`/api/v1` prefix or an OpenAPI spec).
+- ☑ **API tokens and a versioned REST API**: personal bearer tokens (Settings → API tokens)
+  with a role capped by the owner's current role, optional expiry, last use, revocation (admins
+  see and revoke all); the API is served under `/api/v1` with `shared/api.ts` as its contract,
+  documented in [API.md](API.md) (branch `feat/api-tokens`). Later: an OpenAPI spec.
 - ☐ **Backup / restore of settings**: export and import printers, users and history, with
   access codes re-encrypted under a passphrase (host moves, `APP_SECRET` rotation).
 - ☐ **Stronger login**: passkeys or TOTP; optional OIDC or reverse-proxy forward-auth

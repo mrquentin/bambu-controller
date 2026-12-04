@@ -18,6 +18,9 @@ export interface AuditEntry {
 
 export function audit(request: FastifyRequest | null, entry: AuditEntry) {
   const user = request?.user ?? null;
+  // Requests made with an API token say which one.
+  const token = request?.apiToken;
+  const detail = token ? { ...entry.detail, token: `${token.name} (#${token.id})` } : entry.detail;
   const row = {
     at: Date.now(),
     user_id: user?.id ?? null,
@@ -25,13 +28,13 @@ export function audit(request: FastifyRequest | null, entry: AuditEntry) {
     ip: request?.ip ?? null,
     action: entry.action,
     outcome: entry.outcome ?? 'success',
-    detail: entry.detail ? JSON.stringify(entry.detail) : null,
+    detail: detail ? JSON.stringify(detail) : null,
   };
   db.prepare(
     'INSERT INTO audit_log (at, user_id, username, ip, action, outcome, detail) VALUES (?, ?, ?, ?, ?, ?, ?)',
   ).run(row.at, row.user_id, row.username, row.ip, row.action, row.outcome, row.detail);
   const level = row.outcome === 'success' ? 'info' : 'warn';
-  log[level]({ audit: { ...row, detail: entry.detail } }, `audit: ${row.action} (${row.outcome})`);
+  log[level]({ audit: { ...row, detail } }, `audit: ${row.action} (${row.outcome})`);
 }
 
 export function recentAudit(limit = 300): AuditRecord[] {

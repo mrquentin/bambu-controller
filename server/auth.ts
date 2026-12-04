@@ -11,6 +11,7 @@ import {
   type UserInfo,
 } from '../shared/api.ts';
 import { ACCOUNT } from '../shared/forms.ts';
+import type { RequestApiToken } from './api-tokens.ts';
 import { audit } from './audit.ts';
 import { db, type UserRow } from './db.ts';
 
@@ -390,6 +391,8 @@ export function setSessionCookie(reply: FastifyReply, token: string) {
 declare module 'fastify' {
   interface FastifyRequest {
     user: SessionUser | null;
+    /** Set when the request authenticated with an API token (bearer) rather than a session cookie. */
+    apiToken: RequestApiToken | null;
   }
   interface FastifyContextConfig {
     /**
@@ -398,6 +401,12 @@ declare module 'fastify' {
      * state-changing route is never open to viewers by accident.
      */
     access?: Role;
+    /**
+     * Needs a signed-in browser session: refused to API tokens. For account
+     * security (password, email, sessions, tokens) and user administration,
+     * so a leaked token can't take over or entrench itself in an account.
+     */
+    sessionOnly?: boolean;
   }
 }
 
@@ -470,6 +479,14 @@ export function requiredRole(method: string, access: Role | undefined): Role {
 export async function requireAuth(request: FastifyRequest, reply: FastifyReply) {
   if (!request.user) {
     return reply.code(401).send({ error: 'Not authenticated' });
+  }
+  if (request.apiToken && request.routeOptions.config.sessionOnly) {
+    audit(request, {
+      action: 'auth.forbidden',
+      outcome: 'blocked',
+      detail: { route: `${request.method} ${request.routeOptions.url}`, reason: 'session only' },
+    });
+    return reply.code(403).send({ error: "API tokens can't do this: sign in to the web interface" });
   }
   const needed = requiredRole(request.method, request.routeOptions.config.access);
   if (!hasRole(request.user, needed)) {

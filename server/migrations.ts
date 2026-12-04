@@ -174,6 +174,30 @@ export const migrations: readonly Migration[] = [
       `);
     },
   },
+  {
+    version: 4,
+    description: 'API tokens',
+    up(db) {
+      db.exec(`
+        -- Personal API tokens (see api-tokens.ts): only the token hash is
+        -- stored. A request gets the lesser of role and the owner's current
+        -- role; the tokens go with their owner. expires_at NULL: no expiry.
+        CREATE TABLE api_tokens (
+          id           INTEGER PRIMARY KEY,
+          user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          name         TEXT    NOT NULL,
+          token_hash   TEXT    NOT NULL UNIQUE,
+          hint         TEXT    NOT NULL,
+          role         TEXT    NOT NULL CHECK (role IN ('viewer', 'operator', 'admin')),
+          created_at   INTEGER NOT NULL,
+          expires_at   INTEGER,
+          last_used_at INTEGER,
+          last_used_ip TEXT
+        );
+        CREATE INDEX api_tokens_user ON api_tokens(user_id);
+      `);
+    },
+  },
 ];
 
 export const LATEST_VERSION = migrations.at(-1)?.version ?? 0;

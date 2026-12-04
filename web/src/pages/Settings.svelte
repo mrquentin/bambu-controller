@@ -4,7 +4,7 @@
 
   /** Settings sections, grouped as in the side menu; `role` hides a group from lesser accounts. */
   export const SETTINGS_GROUPS = [
-    { label: 'settings.groupAccount', items: ['profile', 'password', 'sessions', 'notifications'] },
+    { label: 'settings.groupAccount', items: ['profile', 'password', 'sessions', 'tokens', 'notifications'] },
     { label: 'settings.groupPreferences', items: ['appearance'] },
     { label: 'settings.groupAdmin', role: 'admin', items: ['users', 'invitations', 'mail', 'security'] },
   ] as const satisfies readonly { label: MessageKey; role?: Role; items: readonly string[] }[];
@@ -18,6 +18,7 @@
   import { t } from '../lib/i18n.svelte';
   import { can } from '../lib/session.svelte';
   import { api } from '../lib/api';
+  import ApiTokens from '../components/settings/ApiTokens.svelte';
   import Appearance from '../components/settings/Appearance.svelte';
   import Invitations from '../components/settings/Invitations.svelte';
   import Mail from '../components/settings/Mail.svelte';
@@ -34,6 +35,7 @@
     profile: 'profile.title',
     password: 'settings.sectionPassword',
     sessions: 'settings.sessions',
+    tokens: 'tokens.title',
     notifications: 'notif.title',
     appearance: 'settings.appearance',
     users: 'settings.users',
@@ -80,6 +82,7 @@
         {#if current === 'profile'}<Profile {user} />
         {:else if current === 'password'}<Password />
         {:else if current === 'sessions'}<Sessions />
+        {:else if current === 'tokens'}<ApiTokens />
         {:else if current === 'notifications'}<Notifications />
         {:else if current === 'appearance'}<Appearance />
         {:else if current === 'users'}<Users {user} />
