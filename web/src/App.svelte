@@ -3,8 +3,11 @@
   import type { AuthState } from '../../shared/api.ts';
   import { NetworkError, api, authEvents } from './lib/api';
   import { t } from './lib/i18n.svelte';
-  import { match, navigate, printerRoute, route } from './lib/router.svelte';
-  import { toasts } from './lib/toast.svelte';
+  import { match, navigate, printerRoute, replaceRoute, route } from './lib/router.svelte';
+  import { toast, toasts } from './lib/toast.svelte';
+  import type { SecondFactorMethod } from '../../shared/api.ts';
+  import type { MessageKey } from './lib/i18n.svelte';
+  import RequireTwoFactor from './pages/RequireTwoFactor.svelte';
   import Login from './pages/Login.svelte';
   import Printers from './pages/Printers.svelte';
   import AddPrinter from './pages/AddPrinter.svelte';
@@ -26,6 +29,7 @@
     user: null,
     mail: false,
     proxy: false,
+    oidc: null,
   });
 
   // Server unreachable on startup: keep "Loading…" (the offline banner explains) and retry on reconnect.
@@ -33,7 +37,7 @@
   async function refreshAuth() {
     try {
       const s = await api('/api/auth/state');
-      auth = { loading: false, setupRequired: s.setupRequired, user: s.user, mail: s.mail, proxy: s.proxy };
+      auth = { loading: false, setupRequired: s.setupRequired, user: s.user, mail: s.mail, proxy: s.proxy, oidc: s.oidc ?? null };
     } catch (err) {
       if (err instanceof NetworkError && auth.loading) retryAuth = true;
       else auth = { ...auth, loading: false };
@@ -56,8 +60,13 @@
   onMount(() => {
     refreshAuth();
     const onUnauthorized = () => (auth.user = null);
+    const onTwoFactor = () => refreshAuth();
     authEvents.addEventListener('unauthorized', onUnauthorized);
-    return () => authEvents.removeEventListener('unauthorized', onUnauthorized);
+    authEvents.addEventListener('twofactor', onTwoFactor);
+    return () => {
+      authEvents.removeEventListener('unauthorized', onUnauthorized);
+      authEvents.removeEventListener('twofactor', onTwoFactor);
+    };
   });
 
   // Before the DOM updates, so pages see the role from their first render.
@@ -65,6 +74,7 @@
     session.user = auth.user;
     session.mail = auth.mail;
     session.proxy = auth.proxy;
+    session.oidc = auth.oidc;
     session.refresh = refreshAuth;
   });
 
@@ -83,6 +93,47 @@
     await refreshAuth();
     navigate('/');
   }
+
+  /** Back from the OIDC provider (#/oidc?…): a sign-in, a second step to complete, a linked account, or why it failed. */
+  let oidcChallenge = $state<{ challenge: string; methods: SecondFactorMethod[] } | null>(null);
+  let oidcError = $state<string | null>(null);
+  const OIDC_ERRORS: Record<string, MessageKey> = {
+    expired: 'oidc.error.expired',
+    denied: 'oidc.error.denied',
+    'not-allowed': 'oidc.error.notAllowed',
+    'no-account': 'oidc.error.noAccount',
+    'username-taken': 'oidc.error.usernameTaken',
+    'invalid-username': 'oidc.error.invalidUsername',
+    'linked-elsewhere': 'oidc.error.linkedElsewhere',
+    'already-linked': 'oidc.error.alreadyLinked',
+    unreachable: 'oidc.error.unreachable',
+    disabled: 'oidc.error.disabled',
+  };
+  $effect(() => {
+    if (auth.loading || !route.path.startsWith('/oidc?')) return;
+    const params = new URLSearchParams(route.path.slice('/oidc?'.length));
+    const error = params.get('error');
+    const challenge = params.get('challenge');
+    if (params.get('linked')) {
+      toast(t('oidc.linked'), 'success');
+      replaceRoute('/settings/sso');
+    } else if (challenge) {
+      oidcChallenge = { challenge, methods: (params.get('methods') ?? 'totp').split(',').filter(Boolean) as SecondFactorMethod[] };
+      replaceRoute('/');
+    } else if (error) {
+      const message = t(OIDC_ERRORS[error] ?? 'oidc.error.failed', { label: auth.oidc ?? 'SSO' });
+      if (auth.user) {
+        toast(message, 'error');
+        replaceRoute('/settings/sso');
+      } else {
+        oidcError = message;
+        replaceRoute('/');
+      }
+    } else {
+      replaceRoute('/');
+      refreshAuth();
+    }
+  });
 </script>
 
 <OfflineBanner />
@@ -94,7 +145,19 @@
   {#key link.token}<AccountLink token={link.token} signedInAs={auth.user?.username ?? null} onDone={linkUsed} />{/key}
 {:else if !auth.user}
   <div class="corner"><ThemeSwitcher /></div>
-  <Login setup={auth.setupRequired} mail={auth.mail} onAuthenticated={refreshAuth} />
+  {#key oidcChallenge}
+    <Login
+      setup={auth.setupRequired}
+      mail={auth.mail}
+      oidc={auth.oidc}
+      challenge={oidcChallenge}
+      error={oidcError}
+      onAuthenticated={() => ((oidcChallenge = null), (oidcError = null), refreshAuth())}
+    />
+  {/key}
+{:else if auth.user.twoFactorSetupRequired}
+  <div class="corner"><ThemeSwitcher /></div>
+  <RequireTwoFactor user={auth.user} onLogout={logout} />
 {:else}
   <nav class="topbar">
     <a class="brand" href="#/" aria-label="Bambu Controller">

@@ -14,10 +14,12 @@ import { LATEST_VERSION, snapshotDatabase } from './migrations.ts';
 import { replaceVapidKey, storedVapidJwk } from './push.ts';
 import { NO_PASSWORD } from './proxy-auth.ts';
 import { decrypt, encrypt, keyedHash } from './secrets.ts';
+import { validSetting } from './settings.ts';
 import { vapidKeysFromJwk } from './webpush.ts';
 
 /**
- * Settings backups: printers, users, API tokens, print history and push subscriptions in
+ * Settings backups: printers, users (with their passkeys and linked OIDC accounts), API
+ * tokens, print history, push subscriptions and in-app settings in
  * one file, for host moves and APP_SECRET rotation.
  *
  * The file is JSON. A plain-text header says what it is (format version, the
@@ -51,7 +53,7 @@ const KEY_CHECK_LABEL = 'bambu-controller backup key check';
 // ---------------------------------------------------------------- tables
 
 /**
- * The columns a backup carries, per table, as of schema 5. A migration that
+ * The columns a backup carries, per table, as of schema 6. A migration that
  * adds or changes a column must update this list too, and keep backups from
  * older schemas (down to MIN_BACKUP_SCHEMA) restorable: fill the new column's
  * default for them before validating, and a new table sets `since` (test/backup-api.test.ts).
@@ -94,6 +96,8 @@ const TABLES = {
       totp_secret: { kind: 'str?', since: 5 },
       totp_last_step: { kind: 'int?', since: 5 },
       totp_enabled_at: { kind: 'int?', since: 5 },
+      // WebAuthn user handle (random): passkeys store it, so it must not change.
+      webauthn_id: { kind: 'str?', since: 6 },
     },
     check: (row) => {
       const hash = String(row.password_hash);
@@ -166,6 +170,48 @@ const TABLES = {
       code_hash: str,
     },
   },
+  passkeys: {
+    name: 'passkeys',
+    since: 6,
+    // Public keys: nothing secret, and not tied to APP_SECRET.
+    columns: {
+      id: int,
+      user_id: int,
+      credential_id: str,
+      public_key: str,
+      algorithm: { kind: 'int' },
+      rp_id: str,
+      sign_count: int,
+      transports: strOrNull,
+      backed_up: int,
+      name: str,
+      created_at: int,
+      last_used_at: intOrNull,
+    },
+    check: (row) => (/^[A-Za-z0-9_-]+$/.test(String(row.credential_id)) ? null : 'bad passkey id'),
+  },
+  oidcIdentities: {
+    name: 'oidc_identities',
+    since: 6,
+    columns: {
+      id: int,
+      user_id: int,
+      issuer: str,
+      subject: str,
+      email: strOrNull,
+      created_at: int,
+      last_used_at: intOrNull,
+    },
+  },
+  appSettings: {
+    name: 'app_settings',
+    since: 6,
+    columns: {
+      key: str,
+      value: str,
+    },
+    check: (row) => (validSetting(String(row.key), String(row.value)) ? null : `unknown setting ${String(row.key).slice(0, 40)}`),
+  },
   pushSubscriptions: {
     name: 'push_subscriptions',
     columns: {
@@ -203,6 +249,9 @@ interface BackupData {
   pushSubscriptions: Row[];
   apiTokens: Row[];
   recoveryCodes: Row[];
+  passkeys: Row[];
+  oidcIdentities: Row[];
+  appSettings: Row[];
   /**
    * Fingerprint of the key recovery codes are hashed under: when it differs
    * from this server's (another APP_SECRET), the codes can't be checked and are
@@ -215,7 +264,9 @@ interface BackupData {
 
 const TABLE_KEYS = Object.keys(TABLES) as TableKey[];
 /** Restore order (foreign keys: users and printers before the rows that point at them). */
-const INSERT_ORDER: TableKey[] = ['users', 'printers', 'printJobs', 'pushSubscriptions', 'apiTokens', 'recoveryCodes'];
+const INSERT_ORDER: TableKey[] = [
+  'users', 'printers', 'printJobs', 'pushSubscriptions', 'apiTokens', 'recoveryCodes', 'passkeys', 'oidcIdentities', 'appSettings',
+];
 const MAX_STRING = 64 * 1024;
 
 const countsOf = (data: BackupData): BackupCounts => ({
@@ -304,6 +355,9 @@ function readData(): BackupData {
     pushSubscriptions: vapidKey ? select('pushSubscriptions') : [],
     apiTokens: select('apiTokens'),
     recoveryCodes: select('recoveryCodes'),
+    passkeys: select('passkeys'),
+    oidcIdentities: select('oidcIdentities'),
+    appSettings: select('appSettings'),
     recoveryKeyId: recoveryKeyId(),
     vapidKey,
   };
@@ -527,7 +581,8 @@ function replaceData(data: BackupData) {
   try {
     // Children first; the audit log is kept (it belongs to this server).
     for (const table of [
-      'sessions', 'account_links', 'login_challenges', 'recovery_codes', 'api_tokens', 'push_subscriptions', 'print_jobs', 'printers', 'users',
+      'sessions', 'account_links', 'login_challenges', 'webauthn_challenges', 'oidc_states', 'recovery_codes', 'passkeys',
+      'oidc_identities', 'app_settings', 'api_tokens', 'push_subscriptions', 'print_jobs', 'printers', 'users',
     ]) {
       db.exec(`DELETE FROM ${table}`);
     }

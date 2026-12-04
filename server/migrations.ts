@@ -232,6 +232,90 @@ export const migrations: readonly Migration[] = [
       `);
     },
   },
+  {
+    version: 6,
+    description: 'passkeys, OIDC sign-in and the two-factor policy',
+    up(db) {
+      db.exec(`
+        -- Server-wide settings changed in the app (not the environment), as
+        -- key / JSON value pairs (see settings.ts).
+        CREATE TABLE app_settings (
+          key   TEXT PRIMARY KEY,
+          value TEXT NOT NULL
+        ) WITHOUT ROWID;
+
+        -- How the session was signed in (password, 2fa, passkey, oidc, setup,
+        -- link): the two-factor policy trusts the OIDC provider's own checks
+        -- for 'oidc' sessions when OIDC_2FA=provider.
+        ALTER TABLE sessions ADD COLUMN method TEXT NOT NULL DEFAULT 'password';
+
+        -- WebAuthn user handle (random, base64url): the same for all of a
+        -- user's passkeys, created with the first one.
+        ALTER TABLE users ADD COLUMN webauthn_id TEXT;
+        CREATE UNIQUE INDEX users_webauthn_id ON users(webauthn_id);
+
+        -- Passkeys (see webauthn.ts). The public key is SPKI DER (base64);
+        -- rp_id is the host name it was registered for.
+        CREATE TABLE passkeys (
+          id            INTEGER PRIMARY KEY,
+          user_id       INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          credential_id TEXT    NOT NULL UNIQUE,
+          public_key    TEXT    NOT NULL,
+          algorithm     INTEGER NOT NULL,
+          rp_id         TEXT    NOT NULL,
+          sign_count    INTEGER NOT NULL DEFAULT 0,
+          transports    TEXT,
+          backed_up     INTEGER NOT NULL DEFAULT 0,
+          name          TEXT    NOT NULL,
+          created_at    INTEGER NOT NULL,
+          last_used_at  INTEGER
+        );
+        CREATE INDEX passkeys_user ON passkeys(user_id);
+
+        -- WebAuthn challenges waiting for the authenticator's answer. purpose:
+        -- register, login (passwordless), second-factor (after the password:
+        -- login_challenge is that sign-in's token hash), reauth.
+        CREATE TABLE webauthn_challenges (
+          challenge       TEXT    PRIMARY KEY,
+          purpose         TEXT    NOT NULL CHECK (purpose IN ('register', 'login', 'second-factor', 'reauth')),
+          user_id         INTEGER REFERENCES users(id) ON DELETE CASCADE,
+          rp_id           TEXT    NOT NULL,
+          origin          TEXT    NOT NULL,
+          login_challenge TEXT,
+          created_at      INTEGER NOT NULL,
+          expires_at      INTEGER NOT NULL
+        ) WITHOUT ROWID;
+        CREATE INDEX webauthn_challenges_expires ON webauthn_challenges(expires_at);
+
+        -- Accounts at the OIDC provider (issuer + subject) linked to users.
+        CREATE TABLE oidc_identities (
+          id           INTEGER PRIMARY KEY,
+          user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          issuer       TEXT    NOT NULL,
+          subject      TEXT    NOT NULL,
+          email        TEXT,
+          created_at   INTEGER NOT NULL,
+          last_used_at INTEGER,
+          UNIQUE (issuer, subject)
+        );
+        CREATE INDEX oidc_identities_user ON oidc_identities(user_id);
+
+        -- OIDC sign-ins in progress (state hash -> nonce, PKCE verifier). mode
+        -- link: attach the identity to user_id instead of signing in.
+        CREATE TABLE oidc_states (
+          state_hash TEXT    PRIMARY KEY,
+          mode       TEXT    NOT NULL CHECK (mode IN ('login', 'link')),
+          user_id    INTEGER REFERENCES users(id) ON DELETE CASCADE,
+          nonce      TEXT    NOT NULL,
+          verifier   TEXT    NOT NULL,
+          created_at INTEGER NOT NULL,
+          expires_at INTEGER NOT NULL,
+          CHECK ((mode = 'link') = (user_id IS NOT NULL))
+        ) WITHOUT ROWID;
+        CREATE INDEX oidc_states_expires ON oidc_states(expires_at);
+      `);
+    },
+  },
 ];
 
 export const LATEST_VERSION = migrations.at(-1)?.version ?? 0;

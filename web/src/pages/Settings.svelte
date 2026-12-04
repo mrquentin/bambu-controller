@@ -2,11 +2,17 @@
   import type { Role } from '../../../shared/api.ts';
   import type { MessageKey } from '../lib/i18n.svelte';
 
-  /** Settings sections, grouped as in the side menu; `role` hides a group from lesser accounts. */
+  /**
+   * Settings sections, grouped as in the side menu; `role` hides a group from
+   * lesser accounts. `sso` only shows when OIDC sign-in is set up.
+   */
   export const SETTINGS_GROUPS = [
-    { label: 'settings.groupAccount', items: ['profile', 'password', 'two-factor', 'sessions', 'tokens', 'notifications'] },
+    {
+      label: 'settings.groupAccount',
+      items: ['profile', 'password', 'two-factor', 'passkeys', 'sso', 'sessions', 'tokens', 'notifications'],
+    },
     { label: 'settings.groupPreferences', items: ['appearance'] },
-    { label: 'settings.groupAdmin', role: 'admin', items: ['users', 'invitations', 'mail', 'backup', 'security'] },
+    { label: 'settings.groupAdmin', role: 'admin', items: ['users', 'invitations', 'sign-in', 'mail', 'backup', 'security'] },
   ] as const satisfies readonly { label: MessageKey; role?: Role; items: readonly string[] }[];
 
   export type SettingsSection = (typeof SETTINGS_GROUPS)[number]['items'][number];
@@ -16,12 +22,15 @@
   import { onMount } from 'svelte';
   import type { SessionUser } from '../../../shared/api.ts';
   import { t } from '../lib/i18n.svelte';
-  import { can } from '../lib/session.svelte';
+  import { can, session } from '../lib/session.svelte';
   import { api } from '../lib/api';
   import ApiTokens from '../components/settings/ApiTokens.svelte';
   import Appearance from '../components/settings/Appearance.svelte';
   import Backup from '../components/settings/Backup.svelte';
   import Invitations from '../components/settings/Invitations.svelte';
+  import LoginPolicy from '../components/settings/LoginPolicy.svelte';
+  import Passkeys from '../components/settings/Passkeys.svelte';
+  import SingleSignOn from '../components/settings/SingleSignOn.svelte';
   import Mail from '../components/settings/Mail.svelte';
   import Profile from '../components/settings/Profile.svelte';
   import Notifications from '../components/settings/Notifications.svelte';
@@ -37,18 +46,26 @@
     profile: 'profile.title',
     password: 'settings.sectionPassword',
     'two-factor': 'twoFactor.title',
+    passkeys: 'passkeys.title',
+    sso: 'sso.title',
     sessions: 'settings.sessions',
     tokens: 'tokens.title',
     notifications: 'notif.title',
     appearance: 'settings.appearance',
     users: 'settings.users',
     invitations: 'settings.sectionInvitations',
+    'sign-in': 'policy.title',
     mail: 'mail.title',
     backup: 'backup.title',
     security: 'settings.securityLog',
   };
 
-  const groups = $derived(SETTINGS_GROUPS.filter((g) => !('role' in g) || can(g.role)));
+  const groups = $derived(
+    SETTINGS_GROUPS.filter((g) => !('role' in g) || can(g.role)).map((g) => ({
+      ...g,
+      items: g.items.filter((s: SettingsSection) => s !== 'sso' || session.oidc),
+    })),
+  );
   const allowed = $derived(groups.flatMap((g) => [...g.items]) as SettingsSection[]);
   // Unknown or not allowed (e.g. an admin section for another role): the first section.
   const current = $derived<SettingsSection>(allowed.includes(section as SettingsSection) ? (section as SettingsSection) : allowed[0]!);
@@ -86,12 +103,15 @@
         {#if current === 'profile'}<Profile {user} />
         {:else if current === 'password'}<Password />
         {:else if current === 'two-factor'}<TwoFactor />
+        {:else if current === 'passkeys'}<Passkeys />
+        {:else if current === 'sso'}<SingleSignOn />
         {:else if current === 'sessions'}<Sessions />
         {:else if current === 'tokens'}<ApiTokens />
         {:else if current === 'notifications'}<Notifications />
         {:else if current === 'appearance'}<Appearance />
         {:else if current === 'users'}<Users {user} />
         {:else if current === 'invitations'}<Invitations />
+        {:else if current === 'sign-in'}<LoginPolicy />
         {:else if current === 'mail'}<Mail />
         {:else if current === 'backup'}<Backup />
         {:else if current === 'security'}<SecurityLog />

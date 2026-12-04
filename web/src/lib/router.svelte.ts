@@ -14,6 +14,12 @@ export function navigate(path: string) {
   location.hash = path;
 }
 
+/** Go to `path` without a history entry for the current one (one-time links, sign-in results). */
+export function replaceRoute(path: string) {
+  history.replaceState(history.state, '', `#${path}`);
+  route.path = path;
+}
+
 /** Match a pattern like "/printer/:id" against the current path. */
 export function match(pattern: string, path: string): Record<string, string> | null {
   const p = pattern.split('/').filter(Boolean);

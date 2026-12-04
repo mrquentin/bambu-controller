@@ -1,12 +1,18 @@
 import crypto from 'node:crypto';
-import type { TwoFactorSetup, TwoFactorStatus } from '../shared/api.ts';
+import { policyCovers, type Role, type SecondFactorMethod, type TwoFactorSetup, type TwoFactorStatus } from '../shared/api.ts';
 import { db } from './db.ts';
 import { decrypt, encrypt, keyedHash } from './secrets.ts';
+import { getSetting } from './settings.ts';
 import { matchTotp, newRecoveryCodes, newTotpSecret, normalizeRecoveryCode, otpauthUri, qrSvg } from './totp.ts';
+import { passkeyCount } from './webauthn.ts';
 
 /**
- * Two-factor authentication (TOTP + one-time recovery codes) and the sign-in
- * challenges that wait for the second factor once the password was right.
+ * Two-factor authentication and the sign-in challenges that wait for the
+ * second factor once the password was right.
+ *
+ * Second factors are an authenticator app (TOTP) and passkeys. One-time
+ * recovery codes exist while the account has at least one of them: they are
+ * created with the first and go with the last.
  */
 
 /** Time to enter the code after the password. */
@@ -28,14 +34,39 @@ const row = (userId: number) =>
 
 const recoveryHash = (normalized: string) => keyedHash('recovery-code', normalized);
 
+/** The authenticator app (TOTP) is on. */
 export function twoFactorEnabled(userId: number): boolean {
   return !!row(userId)?.totp_secret;
 }
 
+/** Second factors the account has, for the sign-in's second step. */
+export function secondFactorMethods(userId: number): SecondFactorMethod[] {
+  const methods: SecondFactorMethod[] = [];
+  if (twoFactorEnabled(userId)) methods.push('totp');
+  if (passkeyCount(userId) > 0) methods.push('passkey');
+  return methods;
+}
+
+/** An authenticator app or a passkey: the password alone no longer signs in. */
+export const hasSecondFactor = (userId: number) => secondFactorMethods(userId).length > 0;
+
+/** The admin's two-factor policy applies to this role. */
+export const twoFactorRequiredFor = (role: Role) => policyCovers(getSetting('require_2fa'), role);
+
+const recoveryCodesLeft = (userId: number) =>
+  (db.prepare('SELECT COUNT(*) AS n FROM recovery_codes WHERE user_id = ?').get(userId) as { n: number }).n;
+
 export function twoFactorStatus(userId: number): TwoFactorStatus {
   const r = row(userId);
-  const left = (db.prepare('SELECT COUNT(*) AS n FROM recovery_codes WHERE user_id = ?').get(userId) as { n: number }).n;
-  return { enabled: !!r?.totp_secret, enabledAt: r?.totp_enabled_at ?? null, recoveryCodesLeft: left };
+  const user = db.prepare('SELECT role, password_hash FROM users WHERE id = ?').get(userId) as { role: Role; password_hash: string } | undefined;
+  return {
+    enabled: !!r?.totp_secret,
+    enabledAt: r?.totp_enabled_at ?? null,
+    recoveryCodesLeft: recoveryCodesLeft(userId),
+    passkeys: passkeyCount(userId),
+    required: !!user && twoFactorRequiredFor(user.role),
+    password: !!user && user.password_hash.startsWith('scrypt$'),
+  };
 }
 
 /** A new key, kept aside until a code from it confirms the authenticator app has it. */
@@ -98,9 +129,10 @@ export type SecondFactor = 'totp' | 'recovery';
  */
 export function useSecondFactor(userId: number, code: string, now = Date.now()): SecondFactor | null {
   const r = row(userId);
-  if (!r?.totp_secret) return null;
+  if (!r) return null;
   const trimmed = code.trim().replace(/\s/g, '');
   if (/^\d{6}$/.test(trimmed)) {
+    if (!r.totp_secret) return null;
     const step = matchTotp(decrypt(r.totp_secret), trimmed, now, r.totp_last_step);
     if (step === null) return null;
     const result = db
@@ -119,14 +151,45 @@ export function regenerateRecoveryCodes(userId: number): string[] {
   return transaction(() => storeRecoveryCodes(userId));
 }
 
-/** Turn 2FA off (user or admin reset): key, pending key, recovery codes and waiting sign-ins go. */
+/**
+ * After a passkey was added: recovery codes when it is the account's first
+ * second factor (shown once), else null.
+ */
+export function recoveryCodesForFirstPasskey(userId: number): string[] | null {
+  if (twoFactorEnabled(userId) || passkeyCount(userId) !== 1) return null;
+  return transaction(() => storeRecoveryCodes(userId));
+}
+
+/** Without any second factor left, recovery codes and waiting sign-ins go too. */
+function dropLeftoversWithoutFactor(userId: number) {
+  if (hasSecondFactor(userId)) return;
+  db.prepare('DELETE FROM recovery_codes WHERE user_id = ?').run(userId);
+  db.prepare('DELETE FROM login_challenges WHERE user_id = ?').run(userId);
+}
+
+/** Turn the authenticator app off: its key and pending key go; recovery codes too unless passkeys remain. */
 export function disableTwoFactor(userId: number) {
   transaction(() => {
     db.prepare(
       'UPDATE users SET totp_secret = NULL, totp_pending_secret = NULL, totp_last_step = NULL, totp_enabled_at = NULL WHERE id = ?',
     ).run(userId);
-    db.prepare('DELETE FROM recovery_codes WHERE user_id = ?').run(userId);
-    db.prepare('DELETE FROM login_challenges WHERE user_id = ?').run(userId);
+    dropLeftoversWithoutFactor(userId);
+  });
+}
+
+/** After removing a passkey. */
+export function passkeyRemoved(userId: number) {
+  transaction(() => dropLeftoversWithoutFactor(userId));
+}
+
+/** Admin reset (lost phone and security key): authenticator app, passkeys, recovery codes and waiting sign-ins all go. */
+export function resetTwoFactor(userId: number) {
+  transaction(() => {
+    db.prepare('DELETE FROM passkeys WHERE user_id = ?').run(userId);
+    db.prepare(
+      'UPDATE users SET totp_secret = NULL, totp_pending_secret = NULL, totp_last_step = NULL, totp_enabled_at = NULL WHERE id = ?',
+    ).run(userId);
+    dropLeftoversWithoutFactor(userId);
   });
 }
 

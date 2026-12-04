@@ -14,7 +14,11 @@ class ApiError extends Error {
 /** The request never reached the server (offline, server down, …). */
 export class NetworkError extends Error {}
 
-/** Fired when any request comes back 401 so the app can show the login screen. */
+/**
+ * Fired when any request comes back 401 ("unauthorized": show the login
+ * screen) or 403 because the two-factor policy now applies to the user
+ * ("twofactor": reload the session, which then asks to set it up).
+ */
 export const authEvents = new EventTarget();
 
 export async function api<T = any>(path: string, options: { method?: string; body?: unknown } = {}): Promise<T> {
@@ -38,6 +42,7 @@ export async function api<T = any>(path: string, options: { method?: string; bod
   if (res.status === 401 && !path.startsWith('/api/auth/')) authEvents.dispatchEvent(new Event('unauthorized'));
   const text = await res.text();
   const data = text ? safeJson(text) : null;
+  if (res.status === 403 && data?.twoFactorSetupRequired) authEvents.dispatchEvent(new Event('twofactor'));
   if (!res.ok) throw new ApiError(res.status, data?.error ?? res.statusText);
   return data as T;
 }

@@ -9,6 +9,10 @@ export const ACCOUNT = {
   username: { minLength: 3, maxLength: 32 },
   password: { minLength: 10, maxLength: 256 },
   email: { maxLength: 254 },
+  /** A label the user gives each passkey ("Phone", "YubiKey"…). */
+  passkeyName: { maxLength: 64 },
+  /** Per account. */
+  maxPasskeys: 20,
 };
 
 /**

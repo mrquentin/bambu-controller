@@ -14,6 +14,7 @@ import { ACCOUNT } from '../shared/forms.ts';
 import type { RequestApiToken } from './api-tokens.ts';
 import { audit } from './audit.ts';
 import { db, type UserRow } from './db.ts';
+import { twoFactorRequiredFor } from './two-factor.ts';
 
 const SCRYPT = { N: 1 << 15, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
 export const SESSION_COOKIE = 'bc_session';
@@ -83,11 +84,14 @@ export function passwordProblem(password: string, username: string): string | nu
 
 const sha256 = (value: string) => crypto.createHash('sha256').update(value).digest('hex');
 
-export function createSession(userId: number, request: FastifyRequest): string {
+/** How a session was signed in (sessions.method). */
+export type SignInMethod = 'password' | '2fa' | 'passkey' | 'oidc' | 'setup' | 'link';
+
+export function createSession(userId: number, request: FastifyRequest, method: SignInMethod = 'password'): string {
   const token = crypto.randomBytes(32).toString('base64url');
   const now = Date.now();
   db.prepare(
-    'INSERT INTO sessions (token_hash, user_id, expires_at, created_at, last_seen_at, ip, user_agent) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO sessions (token_hash, user_id, expires_at, created_at, last_seen_at, ip, user_agent, method) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
   ).run(
     sha256(token),
     userId,
@@ -96,8 +100,17 @@ export function createSession(userId: number, request: FastifyRequest): string {
     now,
     request.ip,
     String(request.headers['user-agent'] ?? '').slice(0, 200) || null,
+    method,
   );
   return token;
+}
+
+/** When the request's session was signed in (epoch ms), or null without one. */
+export function sessionSignedInAt(request: FastifyRequest): number | null {
+  const token = request.cookies[SESSION_COOKIE];
+  if (!token || token.length > 100 || request.apiToken || request.proxyAuth) return null;
+  const row = db.prepare('SELECT created_at FROM sessions WHERE token_hash = ?').get(sha256(token)) as { created_at: number } | undefined;
+  return row?.created_at ?? null;
 }
 
 export function deleteSession(token: string) {
@@ -121,10 +134,21 @@ export function userFromToken(token: string | undefined): SessionUser | null {
   const hash = sha256(token);
   const row = db
     .prepare(
-      'SELECT u.id, u.username, u.role, u.email, s.expires_at, s.last_seen_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?',
+      `SELECT u.id, u.username, u.role, u.email, s.expires_at, s.last_seen_at, s.method,
+              (u.totp_secret IS NOT NULL OR EXISTS (SELECT 1 FROM passkeys p WHERE p.user_id = u.id)) AS has_second_factor
+       FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?`,
     )
     .get(hash) as
-    | { id: number; username: string; role: Role; email: string | null; expires_at: number; last_seen_at: number }
+    | {
+        id: number;
+        username: string;
+        role: Role;
+        email: string | null;
+        expires_at: number;
+        last_seen_at: number;
+        method: SignInMethod;
+        has_second_factor: number;
+      }
     | undefined;
   if (!row) return null;
   const now = Date.now();
@@ -136,7 +160,11 @@ export function userFromToken(token: string | undefined): SessionUser | null {
     db.prepare('UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?').run(now, hash);
   }
   // The role is read on every request: a change applies to open sessions at once.
-  return { id: row.id, username: row.username, role: row.role, email: row.email };
+  const user: SessionUser = { id: row.id, username: row.username, role: row.role, email: row.email };
+  // So is the two-factor policy: a session without a second factor can only set one up.
+  const trustedProvider = row.method === 'oidc' && config.oidc?.twoFactor === 'provider';
+  if (!row.has_second_factor && !trustedProvider && twoFactorRequiredFor(row.role)) user.twoFactorSetupRequired = true;
+  return user;
 }
 
 export function listSessions(userId: number, currentToken: string | undefined): SessionInfo[] {
@@ -205,12 +233,23 @@ export function listUsers(): UserInfo[] {
   return db
     .prepare(
       `SELECT u.id, u.username, u.role, u.email, u.created_at AS createdAt,
-              (SELECT MAX(s.last_seen_at) FROM sessions s WHERE s.user_id = u.id) AS lastSeenAt
-              , u.totp_secret IS NOT NULL AS twoFactor
+              (SELECT MAX(s.last_seen_at) FROM sessions s WHERE s.user_id = u.id) AS lastSeenAt,
+              u.totp_secret IS NOT NULL AS twoFactor,
+              (SELECT COUNT(*) FROM passkeys p WHERE p.user_id = u.id) AS passkeys,
+              EXISTS (SELECT 1 FROM oidc_identities o WHERE o.user_id = u.id) AS sso
        FROM users u ORDER BY u.username`,
     )
     .all()
-    .map((u) => ({ ...(u as unknown as UserInfo), twoFactor: !!u.twoFactor }));
+    .map((u) => {
+      const info = u as unknown as UserInfo;
+      const twoFactor = !!u.twoFactor;
+      return {
+        ...info,
+        twoFactor,
+        sso: !!u.sso,
+        twoFactorMissing: !twoFactor && info.passkeys === 0 && twoFactorRequiredFor(info.role),
+      };
+    });
 }
 
 /** Returns the new user's id. */
@@ -408,6 +447,11 @@ declare module 'fastify' {
      * so a leaked token can't take over or entrench itself in an account.
      */
     sessionOnly?: boolean;
+    /**
+     * Allowed while the two-factor policy makes the user set up a second
+     * factor first (SessionUser.twoFactorSetupRequired): setting one up.
+     */
+    twoFactorSetup?: boolean;
   }
 }
 
@@ -423,15 +467,16 @@ const ipFailures = new Map<string, { count: number; blockedUntil: number; last: 
 const accountFailures = new Map<string, { count: number; blockedUntil: number; last: number }>();
 const ACCOUNT_LOCK_MS = 15 * 60_000;
 
-export function loginBlockedFor(ip: string, username: string): number {
+/** `username` null: an attempt that names no account (passwordless passkey), throttled per IP only. */
+export function loginBlockedFor(ip: string, username: string | null): number {
   const now = Date.now();
   const a = ipFailures.get(ip)?.blockedUntil ?? 0;
-  const b = accountFailures.get(username.toLowerCase())?.blockedUntil ?? 0;
+  const b = username === null ? 0 : (accountFailures.get(username.toLowerCase())?.blockedUntil ?? 0);
   return Math.max(0, a - now, b - now);
 }
 
 /** Returns true when this failure triggered a new lockout. */
-export function recordLoginFailure(ip: string, username: string): boolean {
+export function recordLoginFailure(ip: string, username: string | null): boolean {
   const now = Date.now();
   const ipEntry = ipFailures.get(ip) ?? { count: 0, blockedUntil: 0, last: now };
   ipEntry.count += 1;
@@ -442,6 +487,7 @@ export function recordLoginFailure(ip: string, username: string): boolean {
     locked = true;
   }
   ipFailures.set(ip, ipEntry);
+  if (username === null) return locked;
 
   const name = username.toLowerCase();
   const acct = accountFailures.get(name) ?? { count: 0, blockedUntil: 0, last: now };
@@ -457,9 +503,9 @@ export function recordLoginFailure(ip: string, username: string): boolean {
   return locked;
 }
 
-export function clearLoginFailures(ip: string, username: string) {
+export function clearLoginFailures(ip: string, username: string | null) {
   ipFailures.delete(ip);
-  accountFailures.delete(username.toLowerCase());
+  if (username !== null) accountFailures.delete(username.toLowerCase());
 }
 
 /** Drop stale throttle entries so the maps can't grow without bound. */
@@ -488,6 +534,9 @@ export async function requireAuth(request: FastifyRequest, reply: FastifyReply) 
       detail: { route: `${request.method} ${request.routeOptions.url}`, reason: 'session only' },
     });
     return reply.code(403).send({ error: "API tokens can't do this: sign in to the web interface" });
+  }
+  if (request.user.twoFactorSetupRequired && !request.routeOptions.config.twoFactorSetup) {
+    return reply.code(403).send({ error: 'Set up two-factor authentication first: it is required for your account', twoFactorSetupRequired: true });
   }
   const needed = requiredRole(request.method, request.routeOptions.config.access);
   if (!hasRole(request.user, needed)) {

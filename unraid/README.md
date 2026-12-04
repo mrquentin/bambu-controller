@@ -48,7 +48,7 @@ they are discovered automatically.
 | Session lifetime (days) | Variable | `SESSION_TTL_DAYS` | `30` | advanced | Maximum session lifetime. |
 | Allow printers outside the LAN | Variable | `ALLOW_PUBLIC_PRINTER_HOSTS` | `false` | advanced | Allow non-private printer addresses (e.g. routed VPN). |
 | Push notification contact | Variable | `VAPID_SUBJECT` | project URL | advanced | `mailto:` or `https:` contact for browser push services. |
-| Public URL | Variable | `PUBLIC_URL` | — | advanced | Address users open the app at, e.g. `https://printers.example.com` (no path). Required with SMTP: links in emails are built from it. |
+| Public URL | Variable | `PUBLIC_URL` | — | advanced | Address users open the app at, e.g. `https://printers.example.com` (no path). Required with SMTP (links in emails) and OIDC (redirect URI); passkeys are bound to its host name. |
 | SMTP server | Variable | `SMTP_HOST` | — | advanced | Turns on email (see below). |
 | SMTP port | Variable | `SMTP_PORT` | `587` | advanced | `465` for implicit TLS. |
 | SMTP TLS | Variable | `SMTP_TLS` | `auto` | advanced | `auto` (TLS on 465, required STARTTLS otherwise), `tls`, `starttls`, or `none` (unencrypted relay on a trusted network only). |
@@ -56,6 +56,25 @@ they are discovered automatically.
 | SMTP password | Variable (masked) | `SMTP_PASSWORD` | — | advanced | SMTP password (an app password for Gmail / Outlook). |
 | SMTP_PASSWORD_FILE | Variable | `SMTP_PASSWORD_FILE` | — | advanced | Path *inside the container* to a file holding the SMTP password instead; add a read-only Path mapping. |
 | SMTP sender | Variable | `SMTP_FROM` | — | advanced | Sender, e.g. `Bambu Controller <printers@example.com>`. |
+| OIDC issuer | Variable | `OIDC_ISSUER` | — | advanced | Turns on single sign-on (see below): the provider's issuer URL. |
+| OIDC client ID | Variable | `OIDC_CLIENT_ID` | — | advanced | Client registered at the provider. Required with the issuer. |
+| OIDC client secret | Variable (masked) | `OIDC_CLIENT_SECRET` | — | advanced | Its secret; leave empty for a public client (PKCE only). |
+| OIDC_CLIENT_SECRET_FILE | Variable | `OIDC_CLIENT_SECRET_FILE` | — | advanced | Path *inside the container* to a file holding the secret instead; add a read-only Path mapping. |
+| OIDC button label | Variable | `OIDC_LABEL` | `SSO` | advanced | Sign-in button text: *Sign in with …* |
+| OIDC scopes | Variable | `OIDC_SCOPES` | `openid profile email` | advanced | Scopes requested; add the one carrying groups if needed. |
+| OIDC username claim | Variable | `OIDC_USERNAME_CLAIM` | `preferred_username` | advanced | Claim naming the accounts it creates. |
+| OIDC create accounts | Variable | `OIDC_AUTO_CREATE` | `false` | advanced | Create accounts for new users; off: they link an existing account first. |
+| OIDC default role | Variable | `OIDC_DEFAULT_ROLE` | `viewer` | advanced | Role of created accounts, unless groups decide. |
+| OIDC groups claim | Variable | `OIDC_GROUPS_CLAIM` | — | advanced | Claim with the user's groups (e.g. `groups`): the role then follows them. |
+| OIDC admin / operator / viewer groups | Variable | `OIDC_ADMIN_GROUPS` / `OIDC_OPERATOR_GROUPS` / `OIDC_VIEWER_GROUPS` | — | advanced | Groups giving each role (comma-separated). |
+| OIDC second factor | Variable | `OIDC_2FA` | `local` | advanced | `local`: the app's own second factor is still asked after the provider; `provider`: trust the provider's MFA. |
+| Proxy auth header | Variable | `AUTH_PROXY_HEADER` | — | advanced | Sign in by a reverse proxy's header (see below), e.g. `Remote-User`. Empty: off. |
+| Proxy auth trusted addresses | Variable | `AUTH_PROXY_TRUSTED` | — | advanced | The proxy's IP address(es) / CIDR range(s) allowed to set it. Required with the header. |
+| Proxy auth create accounts | Variable | `AUTH_PROXY_AUTO_CREATE` | `false` | advanced | Create accounts (without password) for unknown user names. |
+| Proxy auth default role | Variable | `AUTH_PROXY_DEFAULT_ROLE` | `viewer` | advanced | Role of created accounts, unless groups decide. |
+| Proxy auth email header | Variable | `AUTH_PROXY_EMAIL_HEADER` | — | advanced | Header with the email of created accounts, e.g. `Remote-Email`. |
+| Proxy auth groups header | Variable | `AUTH_PROXY_GROUPS_HEADER` | — | advanced | Header with the user's groups, e.g. `Remote-Groups`: the role then follows them. |
+| Proxy auth admin / operator / viewer groups | Variable | `AUTH_PROXY_ADMIN_GROUPS` / `AUTH_PROXY_OPERATOR_GROUPS` / `AUTH_PROXY_VIEWER_GROUPS` | — | advanced | Groups giving each role (comma-separated). |
 | Audit log retention (days) | Variable | `AUDIT_RETENTION_DAYS` | `90` | advanced | How long security events are kept. |
 | Log level | Variable | `LOG_LEVEL` | `info` | advanced | `info`, `warn`, `error` or `debug`. |
 
@@ -69,6 +88,26 @@ password if the server needs a login), admins can email invitations and password
 users get *Forgot password?* on the sign-in page. Incomplete settings stop the container at start
 with a message naming the missing one (see the container log). Check it in the web UI:
 Settings → Profile (add your address), then Settings → Administration → Email → *Send a test email*.
+
+**Single sign-on (optional):** at your provider (Authentik, Keycloak, Authelia…), create an OIDC
+client with the redirect URI `<Public URL>/api/auth/oidc/callback`, then fill in **OIDC issuer**,
+**OIDC client ID**, **OIDC client secret** and **Public URL**. The sign-in page gets a
+*Sign in with …* button. Without **OIDC create accounts**, users link their provider account to
+their existing one in Settings → Single sign-on. Admins see the setup in Settings → Sign-in.
+
+**Sign-in through a reverse proxy (optional):** if your proxy already signs users in (Authelia,
+Authentik, oauth2-proxy… with SWAG, Nginx Proxy Manager or Traefik forward-auth), set
+**Proxy auth header** to the header it passes (e.g. `Remote-User`) and **Proxy auth trusted
+addresses** to the proxy container's IP or its Docker network range (e.g. `172.18.0.0/16`). The
+header is only trusted from those addresses, so keep the WebUI port unreachable except through
+the proxy, or limit the trusted range to the proxy itself. Two-factor authentication is then
+the proxy's job.
+
+**Passkeys and two-factor authentication** need no container setting: users add them in
+Settings → Two-factor authentication / Passkeys, and an admin can require 2FA for admins, or
+operators and admins, in Settings → Sign-in. Passkeys only work when the UI is reached **over
+HTTPS by a host name** (through a reverse proxy such as SWAG or Nginx Proxy Manager, with
+**Public URL** set to that address), not at `http://[server]:8080`.
 
 The template also applies container hardening through *Extra Parameters*:
 `--user 99:100 --read-only --tmpfs /tmp:size=64m --cap-drop=ALL --security-opt no-new-privileges:true --pids-limit 256 --memory 1g`.

@@ -21,6 +21,7 @@ import { jobRoutes } from './routes/job.ts';
 import { mediaRoutes } from './routes/media.ts';
 import { printerRoutes } from './routes/printers.ts';
 import { pushRoutes } from './routes/push.ts';
+import { signInAccountRoutes, signInRoutes } from './routes/sign-in.ts';
 import { tokenRoutes } from './routes/tokens.ts';
 import { keyExchangeOptions } from './tls-groups.ts';
 import { ajvOptions, formatValidationError } from './validation.ts';
@@ -175,10 +176,12 @@ export async function buildApp() {
   app.get('/api/health', { config: { rateLimit: false } }, async () => ({ ok: true, version: config.version }));
 
   await app.register(authRoutes);
+  await app.register(signInRoutes);
   await app.register(async (signedIn) => {
     // Before validation, so anonymous callers get 401 rather than a schema error.
     signedIn.addHook('preValidation', requireAuth);
     await signedIn.register(accountRoutes);
+    await signedIn.register(signInAccountRoutes);
     await signedIn.register(tokenRoutes);
     await signedIn.register(printerRoutes);
     await signedIn.register(controlRoutes);

@@ -4,6 +4,7 @@
   import { ACCOUNT } from '../../../shared/forms.ts';
   import { api } from '../lib/api';
   import { formatDate, t } from '../lib/i18n.svelte';
+  import { toast } from '../lib/toast.svelte';
 
   /** Invitation or password reset link (`#/link/<token>`), opened signed in or not. */
   let { token, signedInAs, onDone }: { token: string; signedInAs: string | null; onDone: () => void } = $props();
@@ -39,7 +40,9 @@
         preview?.kind === 'invite'
           ? { token, username, password, ...(preview.email ? {} : { email: email.trim() || null }) }
           : { token, password };
-      await api('/api/auth/link/accept', { body });
+      const result = await api<{ ok: true; signIn?: boolean }>('/api/auth/link/accept', { body });
+      // A password reset doesn't get past two-factor authentication: sign in now.
+      if (result?.signIn) toast(t('link.resetSignIn'), 'success');
       onDone();
     } catch (err) {
       error = (err as Error).message;

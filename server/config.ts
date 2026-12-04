@@ -200,6 +200,19 @@ export function parseCidr(entry: string): string {
   return `${address.toLowerCase()}/${bits}`;
 }
 
+/**
+ * The settings among `defaults` (name → default value) given a value other
+ * than their default: those of a feature that is off. A value equal to the
+ * default is harmless, and container templates (Unraid) fill fields in with it.
+ */
+const setWithoutFeature = (defaults: Record<string, string>) =>
+  Object.entries(defaults)
+    .filter(([name, fallback]) => {
+      const value = optional(name);
+      return value !== null && value.toLowerCase() !== fallback;
+    })
+    .map(([name]) => name);
+
 const listOf = (value: string | null) => (value ?? '').split(/[\s,]+/).filter(Boolean);
 
 /**
@@ -209,12 +222,11 @@ const listOf = (value: string | null) => (value ?? '').split(/[\s,]+/).filter(Bo
  */
 function proxyAuth(): ProxyAuthConfig | null {
   const header = headerName('AUTH_PROXY_HEADER');
-  const others = [
-    'AUTH_PROXY_TRUSTED', 'AUTH_PROXY_AUTO_CREATE', 'AUTH_PROXY_DEFAULT_ROLE', 'AUTH_PROXY_EMAIL_HEADER',
-    'AUTH_PROXY_GROUPS_HEADER', 'AUTH_PROXY_ADMIN_GROUPS', 'AUTH_PROXY_OPERATOR_GROUPS', 'AUTH_PROXY_VIEWER_GROUPS',
-  ];
   if (!header) {
-    const set = others.filter((name) => optional(name) !== null);
+    const set = setWithoutFeature({
+      AUTH_PROXY_TRUSTED: '', AUTH_PROXY_AUTO_CREATE: 'false', AUTH_PROXY_DEFAULT_ROLE: 'viewer', AUTH_PROXY_EMAIL_HEADER: '',
+      AUTH_PROXY_GROUPS_HEADER: '', AUTH_PROXY_ADMIN_GROUPS: '', AUTH_PROXY_OPERATOR_GROUPS: '', AUTH_PROXY_VIEWER_GROUPS: '',
+    });
     if (set.length) throw new Error(`${set.join(', ')} need${set.length === 1 ? 's' : ''} AUTH_PROXY_HEADER`);
     return null;
   }
@@ -242,6 +254,94 @@ function proxyAuth(): ProxyAuthConfig | null {
     if (value === header) throw new Error(`${name} must differ from AUTH_PROXY_HEADER`);
   }
   return { header, trusted, autoCreate: bool('AUTH_PROXY_AUTO_CREATE'), defaultRole, emailHeader, groupsHeader, roleGroups };
+}
+
+export interface OidcConfig {
+  /** Issuer URL, exactly as the provider names itself (discovery: <issuer>/.well-known/openid-configuration). */
+  issuer: string;
+  clientId: string;
+  /** null: a public client (PKCE only). */
+  clientSecret: string | null;
+  scopes: string[];
+  /** Sign-in button text: "Sign in with <label>". */
+  label: string;
+  /** Claim giving the username of accounts it creates. */
+  usernameClaim: string;
+  /** Create an account for an unknown provider account (otherwise accounts are linked from Settings first). */
+  autoCreate: boolean;
+  defaultRole: Role;
+  groupsClaim: string | null;
+  /** Group names giving each role; with a groups claim, the role follows them at every sign-in. */
+  roleGroups: Record<Role, string[]>;
+  /** local: the app's own second factor is asked after the provider too; provider: trust the provider's sign-in. */
+  twoFactor: 'local' | 'provider';
+  /** PUBLIC_URL + /api/auth/oidc/callback */
+  redirectUri: string;
+}
+
+const isLoopback = (host: string) => host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
+
+/** OpenID Connect sign-in (Authentik, Keycloak, Authelia, Google…): off unless OIDC_ISSUER is set. */
+function oidc(publicUrl: string | null): OidcConfig | null {
+  const issuer = optional('OIDC_ISSUER');
+  const clientSecret = secret('OIDC_CLIENT_SECRET', 1);
+  if (!issuer) {
+    const set = setWithoutFeature({
+      OIDC_CLIENT_ID: '', OIDC_SCOPES: 'openid profile email', OIDC_LABEL: 'sso', OIDC_USERNAME_CLAIM: 'preferred_username',
+      OIDC_AUTO_CREATE: 'false', OIDC_DEFAULT_ROLE: 'viewer', OIDC_GROUPS_CLAIM: '', OIDC_ADMIN_GROUPS: '',
+      OIDC_OPERATOR_GROUPS: '', OIDC_VIEWER_GROUPS: '', OIDC_2FA: 'local',
+    });
+    if (clientSecret !== null) set.push('OIDC_CLIENT_SECRET');
+    if (set.length) throw new Error(`${set.join(', ')} need${set.length === 1 ? 's' : ''} OIDC_ISSUER`);
+    return null;
+  }
+  let url: URL;
+  try {
+    url = new URL(issuer);
+  } catch {
+    throw new Error(`Invalid OIDC_ISSUER="${issuer}" (expected e.g. https://auth.example.com/application/o/printers/)`);
+  }
+  if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopback(url.hostname))) {
+    throw new Error(`OIDC_ISSUER must use https ("${issuer}")`);
+  }
+  if (url.search || url.hash || url.username || url.password) throw new Error(`Invalid OIDC_ISSUER="${issuer}" (no query, fragment or credentials)`);
+  const clientId = optional('OIDC_CLIENT_ID');
+  if (!clientId) throw new Error('OIDC_CLIENT_ID is required with OIDC_ISSUER');
+  if (!publicUrl) throw new Error('PUBLIC_URL is required with OIDC_ISSUER: the redirect URI is built from it');
+  const scopes = listOf(str('OIDC_SCOPES', 'openid profile email'));
+  if (!scopes.includes('openid')) scopes.unshift('openid');
+  const defaultRole = str('OIDC_DEFAULT_ROLE', 'viewer') as Role;
+  if (!ROLES.includes(defaultRole)) throw new Error(`Invalid OIDC_DEFAULT_ROLE="${defaultRole}" (expected ${ROLES.join(', ')})`);
+  const groupsClaim = optional('OIDC_GROUPS_CLAIM');
+  const roleGroups = {
+    admin: listOf(optional('OIDC_ADMIN_GROUPS')),
+    operator: listOf(optional('OIDC_OPERATOR_GROUPS')),
+    viewer: listOf(optional('OIDC_VIEWER_GROUPS')),
+  };
+  const anyGroup = Object.values(roleGroups).some((g) => g.length);
+  if (anyGroup && !groupsClaim) throw new Error('OIDC_*_GROUPS need OIDC_GROUPS_CLAIM');
+  if (groupsClaim && !anyGroup) {
+    throw new Error('OIDC_GROUPS_CLAIM needs at least one of OIDC_ADMIN_GROUPS, OIDC_OPERATOR_GROUPS, OIDC_VIEWER_GROUPS');
+  }
+  const twoFactor = str('OIDC_2FA', 'local');
+  if (twoFactor !== 'local' && twoFactor !== 'provider') throw new Error(`Invalid OIDC_2FA="${twoFactor}" (expected local or provider)`);
+  const label = str('OIDC_LABEL', 'SSO');
+  if (label.length > 40) throw new Error('OIDC_LABEL is too long (max 40 characters)');
+  return {
+    // Kept as written: the provider's "iss" must match it exactly.
+    issuer,
+    clientId,
+    clientSecret,
+    scopes,
+    label,
+    usernameClaim: str('OIDC_USERNAME_CLAIM', 'preferred_username'),
+    autoCreate: bool('OIDC_AUTO_CREATE'),
+    defaultRole,
+    groupsClaim,
+    roleGroups,
+    twoFactor,
+    redirectUri: `${publicUrl}/api/auth/oidc/callback`,
+  };
 }
 
 const tlsCertFile = optional('TLS_CERT_FILE');
@@ -287,6 +387,8 @@ export const config = {
   smtp: smtp(publicUrlValue),
   /** Sign-in by a reverse proxy's header; null = off. */
   proxyAuth: proxyAuth(),
+  /** OpenID Connect sign-in; null = off. */
+  oidc: oidc(publicUrlValue),
   /** Static frontend build. */
   webDist: path.resolve(import.meta.dirname, '../web/dist'),
 };

@@ -80,7 +80,7 @@ async function exportBackup(body: object = { passphrase: PASSPHRASE }) {
 function snapshot() {
   return {
     users: (
-      db.prepare('SELECT id, username, password_hash, role, email, created_at, totp_secret, totp_last_step, totp_enabled_at FROM users ORDER BY id').all() as {
+      db.prepare('SELECT id, username, password_hash, role, email, created_at, totp_secret, totp_last_step, totp_enabled_at, webauthn_id FROM users ORDER BY id').all() as {
         totp_secret: string | null;
       }[]
     ).map((u) => ({ ...u, totp_secret: u.totp_secret && decrypt(u.totp_secret) })),
@@ -92,6 +92,9 @@ function snapshot() {
     push: db.prepare('SELECT * FROM push_subscriptions ORDER BY id').all(),
     tokens: db.prepare('SELECT * FROM api_tokens ORDER BY id').all(),
     recoveryCodes: db.prepare('SELECT * FROM recovery_codes ORDER BY 1, 2').all(),
+    passkeys: db.prepare('SELECT * FROM passkeys ORDER BY id').all(),
+    oidcIdentities: db.prepare('SELECT * FROM oidc_identities ORDER BY id').all(),
+    settings: db.prepare('SELECT * FROM app_settings ORDER BY key').all(),
   };
 }
 
@@ -152,6 +155,13 @@ before(async () => {
     keyedHash('recovery-code', 'aaaa-bbbb-cccc'),
     keyedHash('recovery-code', 'dddd-eeee-ffff'),
   );
+  // ...a passkey, an account at an OIDC provider, and an in-app setting.
+  db.prepare("UPDATE users SET webauthn_id = 'handle-2' WHERE id = 2").run();
+  db.prepare(
+    "INSERT INTO passkeys (user_id, credential_id, public_key, algorithm, rp_id, sign_count, transports, backed_up, name, created_at) VALUES (2, 'cred-1', 'MFkw', -7, 'printers.example.com', 3, '[\"internal\"]', 1, 'Phone', 80)",
+  ).run();
+  db.prepare("INSERT INTO oidc_identities (user_id, issuer, subject, email, created_at) VALUES (2, 'https://idp.example.com', 'sub-2', 'op@example.com', 90)").run();
+  db.prepare(`INSERT INTO app_settings (key, value) VALUES ('require_2fa', '"none"')`).run();
   getVapidKeys();
   db.prepare(
     "INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth, user_agent, on_started, created_at) VALUES (2, 'https://push.example.com/abc', 'pkey', 'akey', 'Firefox', 1, 50)",
@@ -210,7 +220,10 @@ describe('backup import', () => {
     db.prepare('DELETE FROM push_subscriptions').run();
     db.prepare('DELETE FROM api_tokens').run();
     db.prepare('DELETE FROM recovery_codes').run();
-    db.prepare('UPDATE users SET totp_secret = NULL, totp_enabled_at = NULL').run();
+    db.prepare('DELETE FROM passkeys').run();
+    db.prepare('DELETE FROM oidc_identities').run();
+    db.prepare('DELETE FROM app_settings').run();
+    db.prepare('UPDATE users SET totp_secret = NULL, totp_enabled_at = NULL, webauthn_id = NULL').run();
     assert.equal((await call('admin', 'POST', '/api/users', { username: 'later', password: PASSWORD })).statusCode, 200);
 
     const res = await importBackup('admin', file);
@@ -316,10 +329,14 @@ describe('backup import', () => {
       delete data.apiTokens;
       delete data.recoveryCodes;
       delete data.recoveryKeyId;
+      delete data.passkeys;
+      delete data.oidcIdentities;
+      delete data.appSettings;
       for (const user of data.users as Record<string, unknown>[]) {
         delete user.totp_secret;
         delete user.totp_last_step;
         delete user.totp_enabled_at;
+        delete user.webauthn_id;
       }
       header.schemaVersion = 3;
     });
@@ -335,6 +352,29 @@ describe('backup import', () => {
     const refused = await importBackup('admin', missing);
     assert.equal(refused.statusCode, 400);
     assert.match(refused.json().error, /missing field "apiTokens"/);
+  });
+
+  it('restores a backup from before passkeys and OIDC (schema 5) with none, and refuses unknown settings', async () => {
+    const file = reseal(await exportBackup(), (data, header) => {
+      delete data.passkeys;
+      delete data.oidcIdentities;
+      delete data.appSettings;
+      for (const user of data.users as Record<string, unknown>[]) delete user.webauthn_id;
+      header.schemaVersion = 5;
+    });
+    const res = await importBackup('admin', file);
+    assert.equal(res.statusCode, 200, res.body);
+    assert.equal(snapshot().passkeys.length, 0);
+    assert.equal(snapshot().oidcIdentities.length, 0);
+    assert.equal(snapshot().settings.length, 0);
+    await login('admin');
+
+    const bad = reseal(await exportBackup(), (data) => {
+      data.appSettings = [{ key: 'require_2fa', value: '"everyone"' }];
+    });
+    const refused = await importBackup('admin', bad);
+    assert.equal(refused.statusCode, 400);
+    assert.match(refused.json().error, /unknown setting require_2fa/);
   });
 
   it('leaves out recovery codes hashed under another APP_SECRET, keeping 2FA on', async () => {
