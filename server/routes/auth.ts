@@ -244,7 +244,8 @@ function validEmail(value: string | null | undefined): string | null {
 
 /** A new username or address must not be any other account's username or address (both sign in). */
 function assertLoginFree(value: string | null, kind: 'username' | 'email', exceptUserId: number | null = null) {
-  if (value && loginTaken(value, exceptUserId)) {
+  // No value (no email given) is never taken: NULL matches nothing in SQL.
+  if (loginTaken(value, exceptUserId)) {
     throw new HttpError(409, kind === 'username' ? 'That username already exists' : 'Another account already uses this email');
   }
 }
@@ -335,7 +336,7 @@ export async function authRoutes(app: FastifyInstance) {
     async (request, reply) => {
       if (!mailEnabled()) return reply.code(400).send({ error: MAIL_OFF });
       const login = request.body.login.trim();
-      const user = login ? findUserByLogin(login) : undefined;
+      const user = findUserByLogin(login); // an empty login matches no account
       if (!user?.email) {
         audit(request, { action: 'auth.forgot', outcome: 'failure', username: login, detail: { reason: user ? 'no email' : 'unknown' } });
       } else if (recentSelfServiceReset(user.id, SELF_RESET_COOLDOWN_MS)) {

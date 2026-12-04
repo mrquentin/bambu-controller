@@ -189,8 +189,8 @@ export function findUserByLogin(login: string): UserRow | undefined {
   return findUser(login) ?? (db.prepare('SELECT * FROM users WHERE email = ?').get(login) as UserRow | undefined);
 }
 
-/** Whether `value` is already some other account's username or email (case-insensitive). */
-export function loginTaken(value: string, exceptUserId: number | null = null): boolean {
+/** Whether `value` is already some other account's username or email (case-insensitive); never for null. */
+export function loginTaken(value: string | null, exceptUserId: number | null = null): boolean {
   return !!db
     .prepare('SELECT 1 FROM users WHERE (username = ? OR email = ?) AND id IS NOT ?')
     .get(value, value, exceptUserId);
