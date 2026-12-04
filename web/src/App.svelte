@@ -16,6 +16,7 @@
   import Settings from './pages/Settings.svelte';
   import History from './pages/History.svelte';
   import Filament from './pages/Filament.svelte';
+  import Library from './pages/Library.svelte';
   import Timelapses from './pages/Timelapses.svelte';
   import Dock from './components/Dock.svelte';
   import Icon from './components/Icon.svelte';
@@ -201,6 +202,8 @@
         <Filament />
       {:else if route.path === '/timelapses'}
         <Timelapses />
+      {:else if route.path === '/library'}
+        <Library />
       {:else if edit && can('admin')}
         {#key edit.id}<EditPrinter id={Number(edit.id)} />{/key}
       {:else if detail}

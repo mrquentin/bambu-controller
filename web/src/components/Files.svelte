@@ -8,6 +8,7 @@
   import { t } from '../lib/i18n.svelte';
   import { confirmAction } from '../lib/confirm.svelte';
   import { can } from '../lib/session.svelte';
+  import { Selection, rowClickSelects } from '../lib/selection.svelte';
   import MediaViewer from './MediaViewer.svelte';
   import PrintDialog from './PrintDialog.svelte';
 
@@ -27,11 +28,27 @@
   let error = $state<string | null>(null);
   let uploading = $state(false);
   let printTarget = $state<{ path: string; source: 'printer' | 'library' } | null>(null);
-  /** Files being moved to the library. */
-  let moving = $state(new Set<string>());
   const canUpload = $derived(!library || path === LIBRARY_PRINTS || path.startsWith(`${LIBRARY_PRINTS}/`));
 
-  const mediaFiles = $derived((files ?? []).filter((f) => !f.isDirectory && mediaOf(f.name)).map((f) => f.name));
+  /** The search box filters the folder being shown. */
+  let filter = $state('');
+  const shown = $derived((files ?? []).filter((f) => !filter.trim() || f.name.toLowerCase().includes(filter.trim().toLowerCase())));
+
+  /** Files can be selected (folders can't) to move or delete them together. */
+  const selection = new Selection();
+  const selectable = $derived(shown.filter((f) => !f.isDirectory).map((f) => f.name));
+  $effect(() => selection.keepOnly(selectable));
+  const selectedFiles = $derived(selectable.filter((name) => selection.has(name)));
+  const movable = $derived(library ? [] : selectedFiles.filter((name) => movableToLibrary(joinPath(path, name))));
+  /** A bulk action in progress: what it does and how far it got. */
+  let bulk = $state<{ label: 'files.movingMany' | 'files.deleting'; done: number; total: number } | null>(null);
+
+  function rowClick(event: MouseEvent, f: RemoteFile) {
+    if (f.isDirectory || !rowClickSelects(event)) return;
+    selection.click(f.name, selectable, event);
+  }
+
+  const mediaFiles = $derived(shown.filter((f) => !f.isDirectory && mediaOf(f.name)).map((f) => f.name));
   let viewerIndex = $state<number | null>(null);
   const openViewer = (name: string) => (viewerIndex = mediaFiles.indexOf(name));
 
@@ -45,6 +62,10 @@
     try {
       const listing = await api<RemoteFile[]>(`${root}?path=${q(dir)}`);
       if (seq !== loadSeq) return;
+      if (dir !== path) {
+        selection.clear();
+        filter = '';
+      }
       files = listing;
       path = dir;
     } catch (err) {
@@ -63,6 +84,8 @@
   function switchTo(next: 'printer' | 'library') {
     if (next === source) return;
     source = next;
+    selection.clear();
+    filter = '';
     files = null;
     error = null;
     path = next === 'library' ? LIBRARY_PRINTS : '/';
@@ -70,19 +93,55 @@
     else loadSeq++;
   }
 
-  async function moveToLibrary(file: RemoteFile) {
-    const from = joinPath(path, file.name);
-    moving = new Set(moving).add(from);
-    try {
-      const moved = await api<LibraryMoveResult>(`/api/printers/${printerId}/files/move`, { body: { path: from } });
-      toast(t('files.moved', { path: moved.path }), 'success');
-      if (source === 'printer') load();
-    } catch (err) {
-      toastError(err);
-    } finally {
-      moving.delete(from);
-      moving = new Set(moving);
+  /** Move the selected print files and timelapses to the library, one after the other. */
+  async function moveSelected() {
+    const names = [...movable];
+    let moved = 0;
+    const failures: string[] = [];
+    bulk = { label: 'files.movingMany', done: 0, total: names.length };
+    for (const name of names) {
+      try {
+        await api<LibraryMoveResult>(`/api/printers/${printerId}/files/move`, { body: { path: joinPath(path, name) } });
+        moved += 1;
+      } catch (err) {
+        failures.push(`${name}: ${(err as Error).message}`);
+      }
+      bulk = { ...bulk, done: bulk.done + 1 };
     }
+    bulk = null;
+    finish(moved ? t('files.movedMany', { count: moved }) : null, failures);
+  }
+
+  async function deleteSelected() {
+    const names = [...selectedFiles];
+    const ok = await confirmAction({
+      title: t('files.confirmDeleteManyTitle', { count: names.length }),
+      message: t(library ? 'files.confirmDeleteManyLibrary' : 'files.confirmDeleteMany', { count: names.length }),
+      confirmLabel: t('common.delete'),
+      danger: true,
+    });
+    if (!ok) return;
+    let deleted = 0;
+    const failures: string[] = [];
+    bulk = { label: 'files.deleting', done: 0, total: names.length };
+    for (const name of names) {
+      try {
+        await api(`${root}?path=${q(joinPath(path, name))}`, { method: 'DELETE' });
+        deleted += 1;
+      } catch (err) {
+        failures.push(`${name}: ${(err as Error).message}`);
+      }
+      bulk = { ...bulk, done: bulk.done + 1 };
+    }
+    bulk = null;
+    finish(deleted ? t('files.deletedMany', { count: deleted }) : null, failures);
+  }
+
+  function finish(success: string | null, failures: string[]) {
+    if (success) toast(success, 'success');
+    if (failures.length) toastError(new Error(failures.join('\n')));
+    selection.clear();
+    load();
   }
 
   let autoLoaded = false;
@@ -172,19 +231,72 @@
 
   {#if error}<div class="alert error small">{error}</div>{/if}
 
+  {#if files && files.length > 0}
+    <div class="row listbar">
+      <input class="search" type="search" placeholder={t('files.search')} aria-label={t('files.search')} bind:value={filter} />
+      {#if bulk}
+        <span class="small">{t(bulk.label, { done: bulk.done, total: bulk.total })}</span>
+      {:else if selection.size}
+        <span class="small"><b>{t('files.selected', { count: selectedFiles.length })}</b></span>
+        {#if can('operator') && !library}
+          <button
+            class="small primary"
+            onclick={moveSelected}
+            disabled={!online || movable.length === 0}
+            title={movable.length ? t('files.moveToLibraryHint') : t('files.nothingMovable')}
+          >
+            {movable.length && movable.length < selectedFiles.length
+              ? t('files.moveSomeToLibrary', { count: movable.length })
+              : t('files.moveToLibrary')}
+          </button>
+        {/if}
+        {#if can('operator')}
+          <button class="small danger" onclick={deleteSelected} disabled={!reachable}>{t('common.delete')}</button>
+        {/if}
+        <button class="small ghost" onclick={() => selection.clear()}>{t('files.clearSelection')}</button>
+      {:else}
+        <span class="muted small hint">{t('files.selectHint')}</span>
+      {/if}
+    </div>
+  {/if}
+
   {#if files && files.length === 0}
     <div class="muted small">{t('files.emptyFolder')}</div>
+  {:else if files && shown.length === 0}
+    <div class="muted small">{t('files.noMatch')}</div>
   {:else if files}
-    <div class="table-wrap">
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_static_element_interactions -->
+    <div class="table-wrap" tabindex="0" onkeydown={selection.keys(() => selectable)}>
       <table>
+        <thead>
+          <tr>
+            <th class="check">
+              <input
+                type="checkbox"
+                aria-label={t('files.selectAll')}
+                checked={selectable.length > 0 && selectedFiles.length === selectable.length}
+                indeterminate={selectedFiles.length > 0 && selectedFiles.length < selectable.length}
+                disabled={selectable.length === 0 || bulk !== null}
+                onchange={() => (selectedFiles.length === selectable.length ? selection.clear() : selection.all(selectable))}
+              />
+            </th>
+            <th colspan="3" class="muted small">{t('files.name')}</th>
+          </tr>
+        </thead>
         <tbody>
-          {#each files as f (f.name)}
-            <tr>
+          {#each shown as f (f.name)}
+            {@const picked = !f.isDirectory && selection.has(f.name)}
+            <tr class:selected={picked} onclick={(e) => rowClick(e, f)} onmousedown={(e) => e.shiftKey && e.preventDefault()}>
+              <td class="check">
+                {#if !f.isDirectory}
+                  <input type="checkbox" checked={picked} disabled={bulk !== null} aria-label={t('files.selectOne', { name: f.name })} onchange={() => selection.toggle(f.name)} />
+                {/if}
+              </td>
               <td class="name">
                 {#if f.isDirectory}
                   <button class="link" onclick={() => load(joinPath(path, f.name))}>📁 {f.name}</button>
                 {:else if mediaOf(f.name)}
-                  <button class="link" onclick={() => openViewer(f.name)}>
+                  <button class="link" onclick={(e) => !(e.shiftKey || e.ctrlKey || e.metaKey) && openViewer(f.name)}>
                     {mediaOf(f.name)?.kind === 'video' ? '🎬' : '🖼'} {f.name}
                   </button>
                 {:else}
@@ -196,12 +308,6 @@
                 {#if !f.isDirectory}
                   {#if PROJECT_FILE.test(f.name) && can('operator')}
                     <button class="small primary" onclick={() => (printTarget = { path: joinPath(path, f.name), source })} disabled={!online}>{t('files.print')}</button>
-                  {/if}
-                  {#if !library && can('operator') && movableToLibrary(joinPath(path, f.name))}
-                    {@const busy = moving.has(joinPath(path, f.name))}
-                    <button class="small" onclick={() => moveToLibrary(f)} disabled={!online || busy} title={t('files.moveToLibraryHint')}>
-                      {busy ? t('files.moving') : t('files.moveToLibrary')}
-                    </button>
                   {/if}
                   {#if mediaOf(f.name)}
                     {@const label = mediaOf(f.name)?.kind === 'video' ? t('files.play') : t('files.view')}
@@ -231,9 +337,32 @@
 
 <style>
   .table-wrap {
-    max-height: calc(100vh - 320px);
+    max-height: calc(100vh - 360px);
     min-height: 200px;
     overflow: auto;
+  }
+  .table-wrap:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+  .listbar {
+    flex-wrap: wrap;
+    gap: 8px;
+    min-height: 32px;
+  }
+  .search {
+    width: min(240px, 100%);
+  }
+  th.check,
+  td.check {
+    width: 28px;
+    padding-right: 0;
+  }
+  tr.selected td {
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+  }
+  tbody tr {
+    cursor: default;
   }
   .name {
     word-break: break-all;
@@ -282,17 +411,24 @@
     }
     tr {
       display: grid;
-      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-columns: 28px minmax(0, 1fr) auto;
       align-items: center;
       border-bottom: 1px solid var(--border);
       padding: 6px 0;
     }
-    td {
+    td,
+    th {
       border-bottom: none;
       padding: 2px 4px;
     }
+    td.check {
+      grid-row: 1 / span 2;
+    }
     td.name {
-      grid-column: 1 / -1;
+      grid-column: 2 / -1;
+    }
+    .listbar .hint {
+      display: none;
     }
     .actions > * {
       margin-left: 6px;

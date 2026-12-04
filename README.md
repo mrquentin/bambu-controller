@@ -27,7 +27,9 @@ no cloud, no account, just your printers.
 - 💶 Job costs: filament (per spool or per kg) and energy (printer power draw × kWh price)
 - 🎞 Timelapse gallery across printers, each video linked to the print it recorded
 - 📚 Library: move print files and timelapses off the printer's storage to folders on the server
-  (mountable volumes), print from them on any printer, and keep timelapses in the gallery
+  (mountable volumes), print from them on any printer, and keep timelapses in the gallery;
+  a Library page to manage them (folders, rename, disk space), and multiple selection
+  (Shift / Ctrl + click) to move or delete files together
 - ⊘ Skip objects of a running print: tap parts on the plate image or pick them from a list
 - ⌨ G-code console and command log, firmware info, raw status JSON
 - 🔔 Push notifications (browser / installed app) when a print finishes, fails, pauses or raises an HMS alert,
@@ -414,8 +416,9 @@ commented example).
 
 #### Library (files kept on the server)
 
-Files → **To library** (and the same button in the Timelapses gallery) moves a print file
-(`.3mf` / `.gcode`) or a timelapse off the printer: it is copied to the server, checked, then
+Select files in a printer's Files tab (click, Ctrl / ⌘ + click to add, Shift + click for a
+range, Ctrl / ⌘ + A for all) and click **To library**, or use the button on a video in the
+Timelapses gallery, to move print files (`.3mf` / `.gcode`) and timelapses off the printer: it is copied to the server, checked, then
 deleted from the printer. Print files land in `prints/`, timelapses in
 `timelapses/<printer name>/` (with the X1 series' thumbnail as `<video>.jpg`), both under
 `LIBRARY_DIR` (default `<DATA_DIR>/library`). A moved timelapse stays linked to its print
@@ -423,6 +426,9 @@ deleted from the printer. Print files land in `prints/`, timelapses in
 the printer is offline. Files → **Library** browses, plays, downloads and deletes them, and
 prints a project on this printer: it is sent to the printer's storage first (its root folder,
 as the slicer does). Operators can also upload print files straight into `prints/`.
+
+The **Library** page (in the dock) manages them: disk space, folders, rename, upload, delete
+(several at once), and print on the printer of your choice.
 
 Each folder can be its own volume, e.g. a NAS share:
 
