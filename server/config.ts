@@ -344,6 +344,69 @@ function oidc(publicUrl: string | null): OidcConfig | null {
   };
 }
 
+export interface MqttConfig {
+  /** Broker address: mqtt://, mqtts://, ws:// or wss://, without credentials. */
+  url: string;
+  username: string | null;
+  password: string | null;
+  clientId: string;
+  /** Root of the published topics, e.g. bambu-controller/<serial>/state. */
+  topicPrefix: string;
+  /** Home Assistant discovery prefix; null = no discovery messages. */
+  discoveryPrefix: string | null;
+  /** Extra CA certificate (PEM) for an mqtts/wss broker with a private CA. */
+  caFile: string | null;
+}
+
+/** A topic level path: no wildcards, no empty levels, no leading or trailing slash. */
+const TOPIC_PREFIX = /^[A-Za-z0-9_-]+(\/[A-Za-z0-9_-]+)*$/;
+
+/** MQTT bridge (Home Assistant and other subscribers): off unless MQTT_URL is set. */
+function mqtt(): MqttConfig | null {
+  const value = optional('MQTT_URL');
+  const password = secret('MQTT_PASSWORD', 1);
+  if (!value) {
+    const set = setWithoutFeature({
+      MQTT_USERNAME: '', MQTT_CLIENT_ID: 'bambu-controller', MQTT_TOPIC_PREFIX: 'bambu-controller', MQTT_HA_DISCOVERY: 'true',
+      MQTT_DISCOVERY_PREFIX: 'homeassistant', MQTT_CA_FILE: '',
+    });
+    if (password !== null) set.push('MQTT_PASSWORD');
+    if (set.length) throw new Error(`${set.join(', ')} need${set.length === 1 ? 's' : ''} MQTT_URL`);
+    return null;
+  }
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error(`Invalid MQTT_URL="${value}" (expected e.g. mqtt://homeassistant.local:1883)`);
+  }
+  if (!['mqtt:', 'mqtts:', 'ws:', 'wss:'].includes(url.protocol)) {
+    throw new Error(`Invalid MQTT_URL="${value}" (expected mqtt://, mqtts://, ws:// or wss://)`);
+  }
+  if (url.username || url.password) throw new Error('MQTT_URL must not contain credentials: use MQTT_USERNAME and MQTT_PASSWORD');
+  const username = optional('MQTT_USERNAME');
+  if (password !== null && !username) throw new Error('MQTT_PASSWORD needs MQTT_USERNAME');
+  const topicPrefix = str('MQTT_TOPIC_PREFIX', 'bambu-controller');
+  if (!TOPIC_PREFIX.test(topicPrefix)) {
+    throw new Error(`Invalid MQTT_TOPIC_PREFIX="${topicPrefix}" (letters, digits, - and _, levels separated by /)`);
+  }
+  const discovery = str('MQTT_HA_DISCOVERY', 'true').toLowerCase();
+  if (discovery !== 'true' && discovery !== 'false') throw new Error(`Invalid MQTT_HA_DISCOVERY="${discovery}" (expected true or false)`);
+  const discoveryPrefix = str('MQTT_DISCOVERY_PREFIX', 'homeassistant');
+  if (!TOPIC_PREFIX.test(discoveryPrefix)) throw new Error(`Invalid MQTT_DISCOVERY_PREFIX="${discoveryPrefix}"`);
+  const clientId = str('MQTT_CLIENT_ID', 'bambu-controller');
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(clientId)) throw new Error(`Invalid MQTT_CLIENT_ID="${clientId}" (letters, digits, - and _)`);
+  return {
+    url: url.href.replace(/\/$/, ''),
+    username,
+    password,
+    clientId,
+    topicPrefix,
+    discoveryPrefix: discovery === 'true' ? discoveryPrefix : null,
+    caFile: optional('MQTT_CA_FILE'),
+  };
+}
+
 const tlsCertFile = optional('TLS_CERT_FILE');
 const publicUrlValue = publicUrl();
 const tlsKeyFile = optional('TLS_KEY_FILE');
@@ -389,6 +452,8 @@ export const config = {
   proxyAuth: proxyAuth(),
   /** OpenID Connect sign-in; null = off. */
   oidc: oidc(publicUrlValue),
+  /** MQTT bridge to the user's broker (Home Assistant discovery); null = off. */
+  mqtt: mqtt(),
   /** Static frontend build. */
   webDist: path.resolve(import.meta.dirname, '../web/dist'),
 };

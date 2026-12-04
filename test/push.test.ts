@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import type { JobSnapshot, PrinterEvent } from '../server/bambu/job-events.ts';
 import { db } from '../server/db.ts';
 import { checkPushEndpoint, isPublicAddress, pushResolver } from '../server/net-policy.ts';
-import { messageFor, notifyPrinterEvent, saveSubscription } from '../server/push.ts';
+import { messageFor, notifyPrinterEvent } from '../server/notify.ts';
+import { saveSubscription } from '../server/push.ts';
 import { encryptPayload, fromB64url, generateVapidJwk, vapidAuthorization, vapidKeysFromJwk } from '../server/webpush.ts';
 
 const hkdf = (salt: Buffer, ikm: Buffer, info: Buffer, len: number) => Buffer.from(crypto.hkdfSync('sha256', ikm, salt, info, len));

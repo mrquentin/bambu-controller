@@ -67,6 +67,7 @@ available to tokens).
 | GET | `/api/v1/health` | none | `{ ok, version }` |
 | GET | `/api/v1/auth/state` | none | The authenticated user (`user.role` is the effective role) |
 | GET | `/api/v1/models` | viewer | Supported printer models |
+| GET | `/metrics` (also `/api/v1/metrics`) | viewer | Prometheus metrics (text format 0.0.4); see the README |
 
 ### Printers
 
@@ -120,6 +121,12 @@ Commands (`action`, then its fields): `refresh`, `pause`, `resume`, `stop`,
 | GET | `/api/v1/audit` | admin | Security log (last 300 events) |
 | GET | `/api/v1/mail` | admin | Email (SMTP) status |
 | GET | `/api/v1/auth/policy` | admin | Two-factor requirement and OIDC setup (`LoginPolicyInfo`) |
+| GET | `/api/v1/integrations` | admin | MQTT bridge and metrics status (`IntegrationsStatus`) |
+| GET | `/api/v1/notification-channels` | admin | Notification channels (`NotificationChannel[]`, secrets left out) |
+| POST | `/api/v1/notification-channels` | admin | Add a channel (`NotificationChannelRequest`) |
+| PUT | `/api/v1/notification-channels/:id` | admin | Edit a channel; a blank secret setting keeps the stored one |
+| DELETE | `/api/v1/notification-channels/:id` | admin | Remove a channel |
+| POST | `/api/v1/notification-channels/:id/test` | admin | Send a test notification (502 with the service's reason on failure) |
 
 Account and token management (`/api/v1/auth/password`, `/auth/email`, `/auth/sessions…`,
 `/auth/2fa…`, `/auth/passkeys…`, `/auth/oidc…`, `/tokens…`, changes to `/users…`,

@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import zlib from 'node:zlib';
-import { ROLES, type BackupCounts, type JobStatus } from '../shared/api.ts';
+import { CHANNEL_TYPES, ROLES, type BackupCounts, type JobStatus } from '../shared/api.ts';
 import { BACKUP } from '../shared/forms.ts';
 import { CAMERA_SETTINGS } from '../shared/printer.ts';
 import { config } from './config.ts';
@@ -19,14 +19,14 @@ import { vapidKeysFromJwk } from './webpush.ts';
 
 /**
  * Settings backups: printers, users (with their passkeys and linked OIDC accounts), API
- * tokens, print history, push subscriptions and in-app settings in
+ * tokens, print history, push subscriptions, notification channels and in-app settings in
  * one file, for host moves and APP_SECRET rotation.
  *
  * The file is JSON. A plain-text header says what it is (format version, the
  * database schema version it was taken from, the key derivation parameters);
  * the data itself is one AES-256-GCM ciphertext under a key derived from the
  * admin's passphrase with scrypt. Secrets stored encrypted under APP_SECRET
- * (printer access codes, the VAPID key) are decrypted into that payload, so
+ * (printer access codes, channel settings, the VAPID key) are decrypted into that payload, so
  * the file restores under any APP_SECRET and is useless without the
  * passphrase. Password hashes and email addresses are inside the ciphertext
  * too. The header is the cipher's additional data: editing it breaks the file.
@@ -237,6 +237,35 @@ const TABLES = {
       }
     },
   },
+  notificationChannels: {
+    name: 'notification_channels',
+    since: 7,
+    columns: {
+      id: int,
+      name: str,
+      type: { kind: 'str', values: CHANNEL_TYPES },
+      enabled: int,
+      // Plain-text JSON inside the (encrypted) payload; encrypted again under APP_SECRET on restore.
+      settings: str,
+      on_started: int,
+      on_finished: int,
+      on_failed: int,
+      on_paused: int,
+      on_hms: int,
+      created_at: int,
+      last_success_at: intOrNull,
+      last_error: strOrNull,
+      last_error_at: intOrNull,
+    },
+    check: (row) => {
+      try {
+        const settings = JSON.parse(String(row.settings));
+        return typeof settings === 'object' && settings !== null && !Array.isArray(settings) ? null : 'invalid channel settings';
+      } catch {
+        return 'invalid channel settings';
+      }
+    },
+  },
 } satisfies Record<string, Table>;
 
 type TableKey = keyof typeof TABLES;
@@ -252,6 +281,7 @@ interface BackupData {
   passkeys: Row[];
   oidcIdentities: Row[];
   appSettings: Row[];
+  notificationChannels: Row[];
   /**
    * Fingerprint of the key recovery codes are hashed under: when it differs
    * from this server's (another APP_SECRET), the codes can't be checked and are
@@ -266,6 +296,7 @@ const TABLE_KEYS = Object.keys(TABLES) as TableKey[];
 /** Restore order (foreign keys: users and printers before the rows that point at them). */
 const INSERT_ORDER: TableKey[] = [
   'users', 'printers', 'printJobs', 'pushSubscriptions', 'apiTokens', 'recoveryCodes', 'passkeys', 'oidcIdentities', 'appSettings',
+  'notificationChannels',
 ];
 const MAX_STRING = 64 * 1024;
 
@@ -358,6 +389,7 @@ function readData(): BackupData {
     passkeys: select('passkeys'),
     oidcIdentities: select('oidcIdentities'),
     appSettings: select('appSettings'),
+    notificationChannels: select('notificationChannels').map((c) => ({ ...c, settings: decrypt(String(c.settings)) })),
     recoveryKeyId: recoveryKeyId(),
     vapidKey,
   };
@@ -581,7 +613,7 @@ function replaceData(data: BackupData) {
   try {
     // Children first; the audit log is kept (it belongs to this server).
     for (const table of [
-      'sessions', 'account_links', 'login_challenges', 'webauthn_challenges', 'oidc_states', 'recovery_codes', 'passkeys',
+      'notification_channels', 'sessions', 'account_links', 'login_challenges', 'webauthn_challenges', 'oidc_states', 'recovery_codes', 'passkeys',
       'oidc_identities', 'app_settings', 'api_tokens', 'push_subscriptions', 'print_jobs', 'printers', 'users',
     ]) {
       db.exec(`DELETE FROM ${table}`);
@@ -599,7 +631,10 @@ function replaceData(data: BackupData) {
       );
       for (const row of data[key]) {
         const values = columns.map((c) =>
-          ((key === 'printers' && c === 'access_code') || (key === 'users' && c === 'totp_secret')) && row[c] !== null
+          ((key === 'printers' && c === 'access_code') ||
+            (key === 'users' && c === 'totp_secret') ||
+            (key === 'notificationChannels' && c === 'settings')) &&
+          row[c] !== null
             ? encrypt(String(row[c]))
             : row[c]!,
         );

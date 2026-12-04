@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { CATALOGS, detectLocale, formatTimeAgo, translate, type Locale } from '../web/src/lib/i18n.ts';
+import { CHANNEL_TYPES } from '../shared/api.ts';
+import { CHANNEL } from '../shared/forms.ts';
 import { en, type PluralMessage } from '../web/src/locales/en.ts';
 
 const placeholders = (message: string | PluralMessage) => {
@@ -69,5 +71,15 @@ describe('detectLocale', () => {
     assert.equal(detectLocale(null, ['de-DE', 'fr']), 'fr');
     assert.equal(detectLocale(null, ['de-DE']), 'en');
     assert.equal(detectLocale('xx', []), 'en');
+  });
+});
+
+describe('keys built at runtime', () => {
+  it('has a label and a hint for every notification channel type and setting', () => {
+    for (const type of CHANNEL_TYPES) {
+      assert.ok(`channels.type.${type}` in en, type);
+      assert.ok(`channels.hint.${type}` in en, type);
+      for (const field of CHANNEL.fields[type]) assert.ok(`channels.field.${field.key}` in en, field.key);
+    }
   });
 });
