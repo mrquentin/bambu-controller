@@ -48,6 +48,14 @@ they are discovered automatically.
 | Session lifetime (days) | Variable | `SESSION_TTL_DAYS` | `30` | advanced | Maximum session lifetime. |
 | Allow printers outside the LAN | Variable | `ALLOW_PUBLIC_PRINTER_HOSTS` | `false` | advanced | Allow non-private printer addresses (e.g. routed VPN). |
 | Push notification contact | Variable | `VAPID_SUBJECT` | project URL | advanced | `mailto:` or `https:` contact for browser push services. |
+| Public URL | Variable | `PUBLIC_URL` | — | advanced | Address users open the app at, e.g. `https://printers.example.com` (no path). Required with SMTP: links in emails are built from it. |
+| SMTP server | Variable | `SMTP_HOST` | — | advanced | Turns on email (see below). |
+| SMTP port | Variable | `SMTP_PORT` | `587` | advanced | `465` for implicit TLS. |
+| SMTP TLS | Variable | `SMTP_TLS` | `auto` | advanced | `auto` (TLS on 465, required STARTTLS otherwise), `tls`, `starttls`, or `none` (unencrypted relay on a trusted network only). |
+| SMTP user | Variable | `SMTP_USER` | — | advanced | SMTP login, if the server needs one. |
+| SMTP password | Variable (masked) | `SMTP_PASSWORD` | — | advanced | SMTP password (an app password for Gmail / Outlook). |
+| SMTP_PASSWORD_FILE | Variable | `SMTP_PASSWORD_FILE` | — | advanced | Path *inside the container* to a file holding the SMTP password instead; add a read-only Path mapping. |
+| SMTP sender | Variable | `SMTP_FROM` | — | advanced | Sender, e.g. `Bambu Controller <printers@example.com>`. |
 | Audit log retention (days) | Variable | `AUDIT_RETENTION_DAYS` | `90` | advanced | How long security events are kept. |
 | Log level | Variable | `LOG_LEVEL` | `info` | advanced | `info`, `warn`, `error` or `debug`. |
 
@@ -55,6 +63,12 @@ they are discovered automatically.
 value, or stored printer access codes can't be decrypted. One trailing newline is ignored; any
 other character (spaces included) counts. The container refuses to start if the file is missing,
 empty or unreadable, rather than switching to a new key.
+
+**Email (optional):** with **SMTP server**, **SMTP sender** and **Public URL** set (plus user and
+password if the server needs a login), admins can email invitations and password reset links and
+users get *Forgot password?* on the sign-in page. Incomplete settings stop the container at start
+with a message naming the missing one (see the container log). Check it in the web UI:
+Settings → Profile (add your address), then Settings → Administration → Email → *Send a test email*.
 
 The template also applies container hardening through *Extra Parameters*:
 `--user 99:100 --read-only --tmpfs /tmp:size=64m --cap-drop=ALL --security-opt no-new-privileges:true --pids-limit 256 --memory 1g`.
