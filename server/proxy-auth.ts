@@ -94,6 +94,12 @@ export function resetProxyAuditThrottle() {
   lastAudited.clear();
 }
 
+/** The proxy's email header when it can be the new account's address, else null (the account gets none). */
+function usableEmail(value: string | null | undefined): string | null {
+  const usable = !!value && value.length <= ACCOUNT.email.maxLength && EMAIL_PATTERN.test(value) && !loginTaken(value);
+  return usable ? value : null;
+}
+
 function createAccount(request: FastifyRequest, s: ProxyAuthConfig, username: string, role: Role): SessionUser | null {
   const { minLength, maxLength } = ACCOUNT.username;
   if (!/^[\w.@-]+$/.test(username) || username.length < minLength || username.length > maxLength || loginTaken(username)) {
@@ -105,8 +111,7 @@ function createAccount(request: FastifyRequest, s: ProxyAuthConfig, username: st
     });
     return null;
   }
-  let email = headerValue(request, s.emailHeader);
-  if (email && (email.length > ACCOUNT.email.maxLength || !EMAIL_PATTERN.test(email) || loginTaken(email))) email = null;
+  const email = usableEmail(headerValue(request, s.emailHeader));
   try {
     db.prepare('INSERT INTO users (username, password_hash, role, email, created_at) VALUES (?, ?, ?, ?, ?)').run(
       username,

@@ -261,3 +261,28 @@ describe('managing 2FA', () => {
     assert.deepEqual(entry.detail, { target: 'bob' });
   });
 });
+
+describe('API tokens', () => {
+  it('can read the 2FA state but not change it, nor reset another user’s', async () => {
+    const created = await call('admin', 'POST', '/api/tokens', { name: 'script', role: 'admin' });
+    assert.equal(created.statusCode, 200, created.body);
+    const bearer = (method: 'GET' | 'POST' | 'DELETE', url: string, payload?: object) =>
+      app.inject({
+        method,
+        url,
+        headers: { authorization: `Bearer ${created.json().token}`, ...(payload ? { 'content-type': 'application/json' } : {}) },
+        payload,
+      });
+    assert.equal((await bearer('GET', '/api/v1/auth/2fa')).statusCode, 200);
+    for (const [url, payload] of [
+      ['/api/v1/auth/2fa/setup', { password: PASSWORD }],
+      ['/api/v1/auth/2fa/enable', { code: '123456' }],
+      ['/api/v1/auth/2fa/disable', { password: PASSWORD, code: '123456' }],
+      ['/api/v1/auth/2fa/recovery-codes', { password: PASSWORD, code: '123456' }],
+    ] as const) {
+      assert.equal((await bearer('POST', url, payload)).statusCode, 403, url);
+    }
+    const bob = db.prepare("SELECT id FROM users WHERE username != 'admin' LIMIT 1").get() as { id: number };
+    assert.equal((await bearer('DELETE', `/api/v1/users/${bob.id}/2fa`)).statusCode, 403);
+  });
+});
