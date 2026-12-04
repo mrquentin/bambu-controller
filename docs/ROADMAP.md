@@ -70,6 +70,10 @@ Legend: ☐ todo · ◐ in progress · ☑ done
   (same branch).
 - ☑ **Timelapse gallery** across printers, each video linked to its history entry by listing
   `/timelapse` at the job's start and end (same branch).
+- ☑ **Library**: print files and timelapses moved off the printer to folders on the server
+  (`LIBRARY_DIR`: `prints/`, `timelapses/<printer>/`, each mountable), printed from there on
+  any printer (sent to its storage first), timelapses still in the gallery and history
+  (branch `feat/local-library`).
 - ☑ **Navigation dock**: a collapsible left-hand dock (toggle in the top bar) with Printers
   (and each printer), History, Filament, Timelapses and Settings (same branch).
 

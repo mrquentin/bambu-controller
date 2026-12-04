@@ -26,6 +26,8 @@ no cloud, no account, just your printers.
   import what the AMS holds in one click, and newly loaded filament is linked to its spool
 - 💶 Job costs: filament (per spool or per kg) and energy (printer power draw × kWh price)
 - 🎞 Timelapse gallery across printers, each video linked to the print it recorded
+- 📚 Library: move print files and timelapses off the printer's storage to folders on the server
+  (mountable volumes), print from them on any printer, and keep timelapses in the gallery
 - ⊘ Skip objects of a running print: tap parts on the plate image or pick them from a list
 - ⌨ G-code console and command log, firmware info, raw status JSON
 - 🔔 Push notifications (browser / installed app) when a print finishes, fails, pauses or raises an HMS alert,
@@ -410,6 +412,30 @@ lives in `./data`; keep `.env` (the encryption key) outside of your backups of `
 PostgreSQL instead, see [Database](#database-sqlite-or-postgresql) (the compose file has a
 commented example).
 
+#### Library (files kept on the server)
+
+Files → **To library** (and the same button in the Timelapses gallery) moves a print file
+(`.3mf` / `.gcode`) or a timelapse off the printer: it is copied to the server, checked, then
+deleted from the printer. Print files land in `prints/`, timelapses in
+`timelapses/<printer name>/` (with the X1 series' thumbnail as `<video>.jpg`), both under
+`LIBRARY_DIR` (default `<DATA_DIR>/library`). A moved timelapse stays linked to its print
+(History plays it) and shows in the gallery next to the ones still on the printer, even while
+the printer is offline. Files → **Library** browses, plays, downloads and deletes them, and
+prints a project on this printer: it is sent to the printer's storage first (its root folder,
+as the slicer does). Operators can also upload print files straight into `prints/`.
+
+Each folder can be its own volume, e.g. a NAS share:
+
+```yaml
+    volumes:
+      - ./data:/data
+      - /mnt/nas/3d/prints:/data/library/prints
+      - /mnt/nas/3d/timelapses:/data/library/timelapses
+```
+
+The container runs as user `node` (uid 1000): the mounted folders must be writable by it
+(`chown 1000:1000`, or matching share permissions).
+
 ### Unraid
 
 A Docker template is provided in [`unraid/bambu-controller.xml`](unraid/bambu-controller.xml) (details in [`unraid/README.md`](unraid/README.md)).
@@ -475,6 +501,7 @@ GitHub Release, then builds, scans, pushes and attests the image. Repository pol
 | `PRINTER_EXTRA_CA_FILE` | — | extra CA (PEM) for printers not signed by the Bambu CA |
 | `AUDIT_RETENTION_DAYS` | `90` | how long the security log is kept |
 | `FFMPEG_PATH` | `ffmpeg` | ffmpeg binary for RTSPS cameras / AVI playback |
+| `LIBRARY_DIR` | `<DATA_DIR>/library` | the [library](#library-files-kept-on-the-server): `prints/` and `timelapses/` (each can be a volume) |
 | `VAPID_SUBJECT` | `https://github.com/mrquentin/bambu-controller` | contact sent to browser push services (`mailto:you@example.com` or an `https:` URL) |
 | `SMTP_HOST` | — | SMTP server; turns on email (invitations, password resets). Needs `SMTP_FROM` and `PUBLIC_URL` |
 | `SMTP_PORT` | `587` | `465` for implicit TLS |

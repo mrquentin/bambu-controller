@@ -54,6 +54,10 @@ services:
       # DATABASE_PASSWORD: ${DATABASE_PASSWORD}
     volumes:
       - ./data:/data
+      # Optional: keep the library (files moved off the printers) elsewhere, e.g. on a NAS.
+      # The folders must be writable by uid 1000; see README → Library.
+      # - /mnt/nas/3d/prints:/data/library/prints
+      # - /mnt/nas/3d/timelapses:/data/library/timelapses
     # Container hardening
     read_only: true
     tmpfs:

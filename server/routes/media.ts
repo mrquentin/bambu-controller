@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import type { ServerResponse } from 'node:http';
 import type { FastifyInstance } from 'fastify';
 import { safeRemotePath } from '../bambu/ftps.ts';
 import { mediaOf } from '../../shared/files.ts';
@@ -6,6 +7,53 @@ import { config } from '../config.ts';
 import { HttpError } from '../http-error.ts';
 import { idParams, remotePathQuery, type RemotePathQuery } from '../validation.ts';
 import { withPrinter, type PrinterRoute } from './shared.ts';
+
+/** ffmpeg converting a video (AVI / MKV timelapses) to fragmented MP4 on stdout. */
+export function transcoder(input: string) {
+  return spawn(
+    config.ffmpegPath,
+    ['-hide_banner', '-loglevel', 'error', '-i', input, '-an', '-c:v', 'libx264', '-preset', 'veryfast',
+      '-pix_fmt', 'yuv420p', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1'],
+    { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true },
+  );
+}
+
+export type ByteRange = { start?: number; end?: number; suffix?: number };
+
+/** A `Range: bytes=…` header (one range); null without one. */
+export function parseRange(header: string | undefined): ByteRange | null {
+  const m = /^bytes=(\d*)-(\d*)$/.exec(String(header ?? ''));
+  if (!m) return null;
+  return m[1] === '' ? { suffix: Number(m[2]) } : { start: Number(m[1]), end: m[2] === '' ? undefined : Number(m[2]) };
+}
+
+/** A range resolved against the file size. */
+export function resolveRange(range: ByteRange, size: number) {
+  let start = range.start ?? 0;
+  let end = Math.min(range.end ?? size - 1, size - 1);
+  if (range.suffix !== undefined) {
+    start = Math.max(0, size - range.suffix);
+    end = size - 1;
+  }
+  return { start, end };
+}
+
+/** Write the status and headers for bytes [start, end]; false (after a 416) when they're out of the file. */
+export function openRange(res: ServerResponse, type: string, partial: boolean, size: number, start: number, end: number): boolean {
+  if (start >= size || start > end) {
+    res.writeHead(416, { 'Content-Range': `bytes */${size}` }).end();
+    return false;
+  }
+  const headers: Record<string, string | number> = {
+    'Content-Type': type,
+    'Accept-Ranges': 'bytes',
+    'Content-Length': end - start + 1,
+    'Cache-Control': 'private, max-age=300',
+  };
+  if (partial) headers['Content-Range'] = `bytes ${start}-${end}/${size}`;
+  res.writeHead(partial ? 206 : 200, headers);
+  return true;
+}
 
 /** Long-lived binary streams: live camera (MJPEG), snapshots, and timelapse/image playback. */
 export async function mediaRoutes(app: FastifyInstance) {
@@ -67,12 +115,7 @@ export async function mediaRoutes(app: FastifyInstance) {
         if (media.transcoded) {
           // AVI (MJPEG timelapses on A1/P1) isn't playable in browsers: convert to
           // fragmented MP4 on the fly. No seeking in this mode.
-          const ff = spawn(
-            config.ffmpegPath,
-            ['-hide_banner', '-loglevel', 'error', '-i', 'pipe:0', '-an', '-c:v', 'libx264', '-preset', 'veryfast',
-              '-pix_fmt', 'yuv420p', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1'],
-            { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true },
-          );
+          const ff = transcoder('pipe:0');
           ff.on('error', (err) => {
             request.log.error({ err }, 'ffmpeg failed');
             fail(500, 'ffmpeg not available');
@@ -92,34 +135,10 @@ export async function mediaRoutes(app: FastifyInstance) {
           return;
         }
 
-        const header = String(request.headers.range ?? '');
-        const m = /^bytes=(\d*)-(\d*)$/.exec(header);
-        const range = !m
-          ? {}
-          : m[1] === ''
-            ? { suffix: Number(m[2]) }
-            : { start: Number(m[1]), end: m[2] === '' ? undefined : Number(m[2]) };
+        const range = parseRange(request.headers.range);
+        const m = range !== null;
 
-        await p.ftps.stream(
-          path,
-          range,
-          (size, start, end) => {
-            if (start >= size || start > end) {
-              res.writeHead(416, { 'Content-Range': `bytes */${size}` }).end();
-              return null;
-            }
-            const headers: Record<string, string | number> = {
-              'Content-Type': type,
-              'Accept-Ranges': 'bytes',
-              'Content-Length': end - start + 1,
-              'Cache-Control': 'private, max-age=300',
-            };
-            if (m) headers['Content-Range'] = `bytes ${start}-${end}/${size}`;
-            res.writeHead(m ? 206 : 200, headers);
-            return res;
-          },
-          controller.signal,
-        );
+        await p.ftps.stream(path, range ?? {}, (size, start, end) => (openRange(res, type, m, size, start, end) ? res : null), controller.signal);
       } catch (err) {
         if (controller.signal.aborted) return;
         if (err instanceof HttpError) {

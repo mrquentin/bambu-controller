@@ -1,6 +1,7 @@
+import fs from 'node:fs';
 import { PassThrough } from 'node:stream';
 import type { FastifyInstance } from 'fastify';
-import type { ProjectPreview, RemoteFile, Timelapse } from '../../shared/api.ts';
+import type { LibraryMoveResult, ProjectPreview, RemoteFile, Timelapse } from '../../shared/api.ts';
 import { PROJECT_FILE, UPLOADABLE, joinPath } from '../../shared/files.ts';
 import { MAX_PATH_LENGTH, PLATE, type PrintRequest } from '../../shared/forms.ts';
 import * as cmd from '../bambu/commands.ts';
@@ -9,6 +10,7 @@ import { modelFromCode, printUrlFor } from '../bambu/models.ts';
 import { audit } from '../audit.ts';
 import { getSetting } from '../settings.ts';
 import { HttpError } from '../http-error.ts';
+import { libraryFile, libraryProjects, moveToLibrary } from '../library.ts';
 import { jobUsage } from '../manager.ts';
 import { printerTrays } from '../spools.ts';
 import { forgetTimelapses, printerTimelapses, THUMBNAIL_PATH, timelapseThumbnail } from '../timelapses.ts';
@@ -23,11 +25,20 @@ interface PathRoute extends PrinterRoute {
 
 const pathSchema = { schema: { params: idParams, querystring: remotePathQuery } };
 
+/** Files are on the printer, or in the library (library.ts) for previews of what to print. */
+type Source = 'printer' | 'library';
+const sourceProperty = { type: 'string', enum: ['printer', 'library'], errorMessage: 'Invalid source' };
+const projectQuery = { type: 'object', properties: { ...remotePathQuery.properties, source: sourceProperty } };
+interface ProjectRoute extends PrinterRoute {
+  Querystring: RemotePathQuery & { source?: Source };
+}
+
 const thumbnailQuery = {
   type: 'object',
   required: ['path', 'plate'],
   properties: {
     ...remotePathQuery.properties,
+    source: sourceProperty,
     plate: { type: 'string', pattern: '^[0-9]{1,3}$', errorMessage: 'Invalid plate' },
   },
 };
@@ -51,6 +62,7 @@ const printBody = {
   additionalProperties: false,
   properties: {
     path: { type: 'string', maxLength: MAX_PATH_LENGTH, errorMessage: 'Invalid path' },
+    source: sourceProperty,
     plate: { type: 'integer', minimum: PLATE.min, maximum: PLATE.max, errorMessage: 'Invalid plate' },
     bedLeveling: { type: 'boolean' },
     timelapse: { type: 'boolean' },
@@ -66,11 +78,18 @@ interface PrintRoute extends PrinterRoute {
   Body: PrintRequest;
 }
 
+const moveBody = {
+  type: 'object',
+  required: ['path'],
+  additionalProperties: false,
+  properties: { path: { type: 'string', maxLength: MAX_PATH_LENGTH, errorMessage: 'Invalid path' } },
+};
+
 export const MAX_UPLOAD_BYTES = 1024 * 1024 * 1024;
-const tooLarge = () => new HttpError(413, `File too large (max ${MAX_UPLOAD_BYTES / 1024 ** 3} GB)`);
+export const tooLarge = () => new HttpError(413, `File too large (max ${MAX_UPLOAD_BYTES / 1024 ** 3} GB)`);
 
 /** Strip path separators and control characters; keep names reasonable. */
-function safeFileName(raw: string): string | null {
+export function safeFileName(raw: string): string | null {
   const name = raw
     .normalize('NFC')
     .replace(/[/\\]/g, '_')
@@ -81,7 +100,7 @@ function safeFileName(raw: string): string | null {
 }
 
 /** Content-Disposition with an ASCII fallback and an RFC 5987 UTF-8 name. */
-function attachmentHeader(name: string) {
+export function attachmentHeader(name: string) {
   const ascii = name.replace(/[^\x20-\x7e]|["\\]/g, '_');
   return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`;
 }
@@ -153,12 +172,30 @@ export async function fileRoutes(app: FastifyInstance) {
     }),
   );
 
+  app.post(
+    '/api/printers/:id/files/move',
+    { schema: { params: idParams, body: moveBody } },
+    withPrinter<PrinterRoute & { Body: { path: string } }>(async (p, request): Promise<LibraryMoveResult> => {
+      const from = safeRemotePath(request.body.path);
+      const detail = { printer: p.connection.row.id, path: from };
+      try {
+        const path = await moveToLibrary(p, from);
+        await audit(request, { action: 'file.move_to_library', detail: { ...detail, to: path } });
+        return { path };
+      } catch (err) {
+        await audit(request, { action: 'file.move_to_library', outcome: 'failure', detail });
+        throw err;
+      }
+    }),
+  );
+
   // Print preview: plates, estimates, filaments, and what the printer has loaded.
   app.get(
     '/api/printers/:id/files/project',
-    pathSchema,
-    withPrinter<PathRoute>(async (p, request): Promise<ProjectPreview> => {
-      const project = await p.projects.get(request.query.path ?? '', { refresh: true });
+    { schema: { params: idParams, querystring: projectQuery } },
+    withPrinter<ProjectRoute>(async (p, request): Promise<ProjectPreview> => {
+      const projects = request.query.source === 'library' ? libraryProjects : p.projects;
+      const project = await projects.get(request.query.path ?? '', { refresh: true });
       const id = p.connection.row.id;
       const row = await db.get<{ power_w: number | null }>('SELECT power_w FROM printers WHERE id = ?', id);
       return {
@@ -183,8 +220,9 @@ export async function fileRoutes(app: FastifyInstance) {
   app.get(
     '/api/printers/:id/files/project/thumbnail',
     { schema: { params: idParams, querystring: thumbnailQuery } },
-    withPrinter<PrinterRoute & { Querystring: RemotePathQuery & { plate: string } }>(async (p, request, reply) => {
-      const project = await p.projects.get(request.query.path ?? '');
+    withPrinter<PrinterRoute & { Querystring: ProjectRoute['Querystring'] & { plate: string } }>(async (p, request, reply) => {
+      const projects = request.query.source === 'library' ? libraryProjects : p.projects;
+      const project = await projects.get(request.query.path ?? '');
       const image = await project.thumbnail(Number(request.query.plate));
       if (!image) throw new HttpError(404, 'This plate has no thumbnail');
       return reply.header('Content-Type', 'image/png').header('Cache-Control', 'private, max-age=300').send(image);
@@ -216,8 +254,17 @@ export async function fileRoutes(app: FastifyInstance) {
     { schema: { params: idParams, body: printBody } },
     withPrinter<PrintRoute>(async (p, request) => {
       const body = request.body;
-      const path = safeRemotePath(body.path);
+      let path = safeRemotePath(body.path);
       if (!PROJECT_FILE.test(path)) throw new HttpError(400, 'Only .3mf files can be printed');
+      if (body.source === 'library') {
+        // The printer only prints from its own storage: send the file there first (its root, as the slicer does).
+        const local = await libraryFile(path);
+        const target = joinPath('/', local.path.split('/').pop()!);
+        await p.ftps.upload(target, fs.createReadStream(local.file));
+        await audit(request, { action: 'file.upload', detail: { printer: p.connection.row.id, path: target, from: local.path } });
+        p.projects.forget(target);
+        path = target;
+      }
       const plate = body.plate ?? 1;
       jobUsage.expectStart(p.connection.row.id, { path, plate, amsMapping: body.amsMapping ?? null, useAms: Boolean(body.useAms) });
       await p.connection.send(

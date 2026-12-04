@@ -471,11 +471,17 @@ function database(): DatabaseConfig | null {
 const tlsCertFile = optional('TLS_CERT_FILE');
 const publicUrlValue = publicUrl();
 const tlsKeyFile = optional('TLS_KEY_FILE');
+const dataDir = path.resolve(str('DATA_DIR', './data'));
 
 export const config = {
   port: num('PORT', 8080, 1),
   host: str('HOST', '0.0.0.0'),
-  dataDir: path.resolve(str('DATA_DIR', './data')),
+  dataDir,
+  /**
+   * Files kept on this server (library.ts): print files in `prints/` and
+   * timelapses in `timelapses/`, each a folder that can be its own volume.
+   */
+  libraryDir: path.resolve(str('LIBRARY_DIR', path.join(dataDir, 'library'))),
   /** Release version: CI injects APP_VERSION (from semantic-release) into the Docker image. */
   version: str('APP_VERSION', '') || packageVersion(),
   logLevel: str('LOG_LEVEL', 'info'),

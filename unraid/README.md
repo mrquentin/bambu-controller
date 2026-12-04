@@ -38,7 +38,9 @@ they are discovered automatically.
 
 | Name | Type | Target | Default | Shown | Description |
 |---|---|---|---|---|---|
-| Appdata | Path | `/data` | `/mnt/user/appdata/bambu-controller` | always | Database (accounts, printers, audit log). Must be writable by `99:100`. |
+| Appdata | Path | `/data` | `/mnt/user/appdata/bambu-controller` | always | Database (accounts, printers, audit log), and the library unless mapped below. Must be writable by `99:100`. |
+| Library: print files | Path | `/data/library/prints` | — (appdata) | always | Optional share for print files moved off the printers or uploaded to the library, e.g. `/mnt/user/3d/prints`. Must be writable by `99:100`. |
+| Library: timelapses | Path | `/data/library/timelapses` | — (appdata) | always | Optional share for timelapses moved off the printers (one folder per printer), e.g. `/mnt/user/3d/timelapses`. Must be writable by `99:100`. |
 | APP_SECRET | Variable (masked) | `APP_SECRET` | — (**required** unless `APP_SECRET_FILE` is set) | always | Encrypts printer access codes at rest. 16+ chars, e.g. `openssl rand -base64 32`. **Keep a copy.** |
 | APP_SECRET_FILE | Variable | `APP_SECRET_FILE` | — | advanced | Path *inside the container* to a file holding the secret instead (e.g. `/run/secrets/APP_SECRET`, written by Infisical or another secrets agent). Leave `APP_SECRET` blank when using it, and add a read-only Path mapping for the file. |
 | Web UI port | Variable | `PORT` | `8080` | always | Listening port (host networking — change it here if 8080 is taken). |
@@ -82,6 +84,17 @@ they are discovered automatically.
 value, or stored printer access codes can't be decrypted. One trailing newline is ignored; any
 other character (spaces included) counts. The container refuses to start if the file is missing,
 empty or unreadable, rather than switching to a new key.
+
+**Library (optional):** Files → *To library* (and the Timelapses gallery) moves print files and
+timelapses off a printer's SD card / storage to the server; Files → *Library* prints them on any
+printer. Without mappings they go to `appdata/library/`. To keep them on shares instead, set
+**Library: print files** and **Library: timelapses**, and make the shares writable by the
+container:
+
+```sh
+mkdir -p /mnt/user/3d/prints /mnt/user/3d/timelapses
+chown -R 99:100 /mnt/user/3d/prints /mnt/user/3d/timelapses
+```
 
 **Email (optional):** with **SMTP server**, **SMTP sender** and **Public URL** set (plus user and
 password if the server needs a login), admins can email invitations and password reset links and

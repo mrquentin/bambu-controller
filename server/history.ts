@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import type { HistoryStats, JobFilament, JobPage, JobStats, JobStatus, PrintJob } from '../shared/api.ts';
+import { LIBRARY_LINK } from '../shared/files.ts';
 import { jobActive, jobEnded } from '../shared/printer.ts';
 import { jobSnapshot, type JobSnapshot, type PrinterEvent } from './bambu/job-events.ts';
 import { db, type PrinterRow } from './db.ts';
@@ -384,7 +385,8 @@ function toJob(r: PrintJobRow & { current_name: string | null }, now: number): P
     filamentCost: r.filament_cost,
     energyKwh: r.energy_kwh,
     energyCost: r.energy_cost,
-    timelapse: r.timelapse,
+    timelapse: r.timelapse?.startsWith(LIBRARY_LINK) ? null : r.timelapse,
+    libraryTimelapse: r.timelapse?.startsWith(LIBRARY_LINK) ? r.timelapse.slice(LIBRARY_LINK.length) : null,
     filaments: [],
   };
 }

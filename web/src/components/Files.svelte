@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { RemoteFile } from '../../../shared/api.ts';
-  import { PROJECT_FILE, joinPath, mediaOf } from '../../../shared/files.ts';
+  import type { LibraryMoveResult } from '../../../shared/api.ts';
+  import { LIBRARY_PRINTS, LIBRARY_TIMELAPSES, PROJECT_FILE, joinPath, mediaOf, movableToLibrary } from '../../../shared/files.ts';
   import { api } from '../lib/api';
   import { formatBytes } from '../lib/bambu';
   import { toast, toastError } from '../lib/toast.svelte';
@@ -12,14 +13,23 @@
 
   let { printerId, online }: { printerId: number; online: boolean } = $props();
 
-  const SHORTCUTS = ['/', '/cache', '/model', '/timelapse'];
+  const SHORTCUTS = { printer: ['/', '/cache', '/model', '/timelapse'], library: [LIBRARY_PRINTS, LIBRARY_TIMELAPSES] };
 
+  /** The printer's storage, or the library: files kept on this server (any printer can print them). */
+  let source = $state<'printer' | 'library'>('printer');
+  const library = $derived(source === 'library');
+  const root = $derived(library ? '/api/library' : `/api/printers/${printerId}/files`);
+  /** The library is on this server: it can be browsed while the printer is offline. */
+  const reachable = $derived(library || online);
   let path = $state('/');
   let files = $state<RemoteFile[] | null>(null);
   let loading = $state(false);
   let error = $state<string | null>(null);
   let uploading = $state(false);
-  let printTarget = $state<string | null>(null);
+  let printTarget = $state<{ path: string; source: 'printer' | 'library' } | null>(null);
+  /** Files being moved to the library. */
+  let moving = $state(new Set<string>());
+  const canUpload = $derived(!library || path === LIBRARY_PRINTS || path.startsWith(`${LIBRARY_PRINTS}/`));
 
   const mediaFiles = $derived((files ?? []).filter((f) => !f.isDirectory && mediaOf(f.name)).map((f) => f.name));
   let viewerIndex = $state<number | null>(null);
@@ -33,7 +43,7 @@
     loading = true;
     error = null;
     try {
-      const listing = await api<RemoteFile[]>(`/api/printers/${printerId}/files?path=${q(dir)}`);
+      const listing = await api<RemoteFile[]>(`${root}?path=${q(dir)}`);
       if (seq !== loadSeq) return;
       files = listing;
       path = dir;
@@ -50,6 +60,31 @@
     load(`/${parts.join('/')}`);
   }
 
+  function switchTo(next: 'printer' | 'library') {
+    if (next === source) return;
+    source = next;
+    files = null;
+    error = null;
+    path = next === 'library' ? LIBRARY_PRINTS : '/';
+    if (reachable) load(path);
+    else loadSeq++;
+  }
+
+  async function moveToLibrary(file: RemoteFile) {
+    const from = joinPath(path, file.name);
+    moving = new Set(moving).add(from);
+    try {
+      const moved = await api<LibraryMoveResult>(`/api/printers/${printerId}/files/move`, { body: { path: from } });
+      toast(t('files.moved', { path: moved.path }), 'success');
+      if (source === 'printer') load();
+    } catch (err) {
+      toastError(err);
+    } finally {
+      moving.delete(from);
+      moving = new Set(moving);
+    }
+  }
+
   let autoLoaded = false;
   $effect(() => {
     if (online && !autoLoaded) {
@@ -61,13 +96,13 @@
   async function remove(file: RemoteFile) {
     const ok = await confirmAction({
       title: t('files.confirmDeleteTitle'),
-      message: t('files.confirmDelete', { name: file.name }),
+      message: t(library ? 'files.confirmDeleteLibrary' : 'files.confirmDelete', { name: file.name }),
       confirmLabel: t('common.delete'),
       danger: true,
     });
     if (!ok) return;
     try {
-      await api(`/api/printers/${printerId}/files?path=${q(joinPath(path, file.name))}`, { method: 'DELETE' });
+      await api(`${root}?path=${q(joinPath(path, file.name))}`, { method: 'DELETE' });
       toast(t('files.deleted'), 'success');
       load();
     } catch (err) {
@@ -83,7 +118,7 @@
     try {
       const body = new FormData();
       body.append('file', file);
-      await api(`/api/printers/${printerId}/files/upload?path=${q(path)}`, { body });
+      await api(`${root}/upload?path=${q(path)}`, { body });
       toast(t('files.uploaded', { name: file.name }), 'success');
       load();
     } catch (err) {
@@ -101,28 +136,32 @@
     <h2>{t('files.title')}</h2>
     <div class="row">
       <!-- Disabled while a folder loads: `path` only switches once its listing arrives. -->
-      {#if can('operator')}
-        <label class="btn small" class:disabled={!online || uploading || loading}>
+      <div class="segmented" role="group" aria-label={t('files.source')}>
+        <button class="small" class:active={!library} aria-pressed={!library} onclick={() => switchTo('printer')}>{t('files.onPrinter')}</button>
+        <button class="small" class:active={library} aria-pressed={library} onclick={() => switchTo('library')} title={t('files.libraryHint')}>{t('files.library')}</button>
+      </div>
+      {#if can('operator') && canUpload}
+        <label class="btn small" class:disabled={!reachable || uploading || loading}>
           {uploading ? t('files.uploading') : t('files.upload')}
-          <input type="file" hidden onchange={upload} disabled={!online || uploading || loading} />
+          <input type="file" hidden accept={library ? '.3mf,.gcode' : undefined} onchange={upload} disabled={!reachable || uploading || loading} />
         </label>
       {/if}
-      <button class="small" onclick={() => load()} disabled={!online || loading}>
+      <button class="small" onclick={() => load()} disabled={!reachable || loading}>
         {loading ? t('common.loading') : t('common.reload')}
       </button>
     </div>
   </header>
 
   {#if files === null && loading}
-    <div class="muted small">{t('files.connecting')}</div>
-  {:else if files === null && !online}
+    <div class="muted small">{library ? t('common.loading') : t('files.connecting')}</div>
+  {:else if files === null && !reachable}
     <div class="muted small">{t('files.offline')}</div>
   {/if}
 
   {#if files !== null || error}
     <div class="row">
-      {#each SHORTCUTS as dir}
-        <button class="small" class:active={path === dir} onclick={() => load(dir)} disabled={!online}>{dir}</button>
+      {#each SHORTCUTS[source] as dir}
+        <button class="small" class:active={path === dir} onclick={() => load(dir)} disabled={!reachable}>{dir}</button>
       {/each}
     </div>
     <div class="row small">
@@ -156,13 +195,19 @@
               <td class="actions">
                 {#if !f.isDirectory}
                   {#if PROJECT_FILE.test(f.name) && can('operator')}
-                    <button class="small primary" onclick={() => (printTarget = joinPath(path, f.name))} disabled={!online}>{t('files.print')}</button>
+                    <button class="small primary" onclick={() => (printTarget = { path: joinPath(path, f.name), source })} disabled={!online}>{t('files.print')}</button>
+                  {/if}
+                  {#if !library && can('operator') && movableToLibrary(joinPath(path, f.name))}
+                    {@const busy = moving.has(joinPath(path, f.name))}
+                    <button class="small" onclick={() => moveToLibrary(f)} disabled={!online || busy} title={t('files.moveToLibraryHint')}>
+                      {busy ? t('files.moving') : t('files.moveToLibrary')}
+                    </button>
                   {/if}
                   {#if mediaOf(f.name)}
                     {@const label = mediaOf(f.name)?.kind === 'video' ? t('files.play') : t('files.view')}
                     <button class="small" onclick={() => openViewer(f.name)} title={label} aria-label={label}>▶</button>
                   {/if}
-                  <a class="btn small" href="/api/printers/{printerId}/files/download?path={q(joinPath(path, f.name))}" title={t('common.download')} aria-label={t('common.download')}>⬇</a>
+                  <a class="btn small" href="{root}/download?path={q(joinPath(path, f.name))}" title={t('common.download')} aria-label={t('common.download')}>⬇</a>
                   {#if can('operator')}
                     <button class="small danger" onclick={() => remove(f)} title={t('common.delete')} aria-label={t('common.delete')}>✕</button>
                   {/if}
@@ -177,11 +222,11 @@
 </section>
 
 {#if viewerIndex !== null && viewerIndex >= 0}
-  <MediaViewer {printerId} dir={path} items={mediaFiles} bind:index={viewerIndex} onClose={() => (viewerIndex = null)} />
+  <MediaViewer printerId={library ? null : printerId} dir={path} items={mediaFiles} bind:index={viewerIndex} onClose={() => (viewerIndex = null)} />
 {/if}
 
 {#if printTarget}
-  <PrintDialog {printerId} path={printTarget} onClose={() => (printTarget = null)} />
+  <PrintDialog {printerId} path={printTarget.path} source={printTarget.source} onClose={() => (printTarget = null)} />
 {/if}
 
 <style>
@@ -212,6 +257,19 @@
   button.link:hover {
     color: var(--accent);
     background: none;
+  }
+  .segmented {
+    display: inline-flex;
+  }
+  .segmented button {
+    border-radius: 0;
+  }
+  .segmented button:first-child {
+    border-radius: var(--radius-sm) 0 0 var(--radius-sm);
+  }
+  .segmented button:last-child {
+    border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+    margin-left: -1px;
   }
   label.btn.disabled {
     opacity: 0.45;
