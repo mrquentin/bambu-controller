@@ -1,10 +1,11 @@
 import fs from 'node:fs';
 import type { FastifyInstance } from 'fastify';
-import type { LibraryTimelapse, RemoteFile } from '../../shared/api.ts';
+import type { LibraryTimelapse, LibraryUsage, RemoteFile } from '../../shared/api.ts';
+import { MAX_PATH_LENGTH } from '../../shared/forms.ts';
 import { UPLOADABLE, joinPath, mediaOf } from '../../shared/files.ts';
 import { audit } from '../audit.ts';
 import { HttpError } from '../http-error.ts';
-import { libraryFile, libraryTimelapses, listLibrary, removeFromLibrary, saveUpload } from '../library.ts';
+import { createFolder, libraryFile, libraryTimelapses, libraryUsage, listLibrary, removeFromLibrary, renameInLibrary, saveUpload } from '../library.ts';
 import { manager } from '../manager.ts';
 import { remotePathQuery, type RemotePathQuery } from '../validation.ts';
 import { attachmentHeader, safeFileName, tooLarge } from './files.ts';
@@ -12,6 +13,17 @@ import { openRange, parseRange, resolveRange, transcoder } from './media.ts';
 
 const pathSchema = { schema: { querystring: remotePathQuery } };
 type PathRoute = { Querystring: RemotePathQuery };
+
+const nameBody = {
+  type: 'object',
+  required: ['path', 'name'],
+  additionalProperties: false,
+  properties: {
+    path: { type: 'string', maxLength: MAX_PATH_LENGTH, errorMessage: 'Invalid path' },
+    name: { type: 'string', minLength: 1, maxLength: 200, errorMessage: 'Invalid name' },
+  },
+};
+type NameRoute = { Body: { path: string; name: string } };
 
 /** Thumbnails kept next to library timelapses (`<video>.jpg`). */
 const THUMBNAIL = /\.jpg$/i;
@@ -27,6 +39,20 @@ export async function libraryRoutes(app: FastifyInstance) {
   app.get('/api/library/timelapses', async (): Promise<LibraryTimelapse[]> =>
     libraryTimelapses(manager.all().map((p) => ({ id: p.connection.row.id, name: p.connection.row.name }))),
   );
+
+  app.get('/api/library/usage', async (): Promise<LibraryUsage> => libraryUsage());
+
+  app.post<NameRoute>('/api/library/folders', { schema: { body: nameBody } }, async (request) => {
+    const path = await createFolder(request.body.path, request.body.name);
+    await audit(request, { action: 'library.folder_create', detail: { path } });
+    return { path };
+  });
+
+  app.post<NameRoute>('/api/library/rename', { schema: { body: nameBody } }, async (request) => {
+    const path = await renameInLibrary(request.body.path, request.body.name);
+    await audit(request, { action: 'library.rename', detail: { from: request.body.path, to: path } });
+    return { path };
+  });
 
   app.get<PathRoute>('/api/library/download', pathSchema, async (request, reply) => {
     const { path, file } = await libraryFile(request.query.path);

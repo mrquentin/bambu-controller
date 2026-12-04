@@ -14,6 +14,7 @@
     { href: '#/history', icon: 'history', label: 'nav.history', match: (p) => p === '/history' },
     { href: '#/filament', icon: 'spool', label: 'nav.filament', match: (p) => p === '/filament' },
     { href: '#/timelapses', icon: 'film', label: 'nav.timelapses', match: (p) => p === '/timelapses' },
+    { href: '#/library', icon: 'library', label: 'nav.library', match: (p) => p === '/library' },
   ];
 
   const open = $derived(dock.expanded || dock.drawer);

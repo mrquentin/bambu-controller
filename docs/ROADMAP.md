@@ -73,7 +73,9 @@ Legend: ☐ todo · ◐ in progress · ☑ done
 - ☑ **Library**: print files and timelapses moved off the printer to folders on the server
   (`LIBRARY_DIR`: `prints/`, `timelapses/<printer>/`, each mountable), printed from there on
   any printer (sent to its storage first), timelapses still in the gallery and history
-  (branch `feat/local-library`).
+  (branch `feat/local-library`). A Library page in the dock (disk space, folders, rename,
+  bulk delete, print on a chosen printer) and Shift / Ctrl multiple selection in the file
+  lists, with a search box (branch `feat/library-page`).
 - ☑ **Navigation dock**: a collapsible left-hand dock (toggle in the top bar) with Printers
   (and each printer), History, Filament, Timelapses and Settings (same branch).
 

@@ -114,12 +114,15 @@ Paths are absolute, under `/prints` or `/timelapses` (see `LIBRARY_DIR` in the R
 | Method | Path | Role | Description |
 |---|---|---|---|
 | GET | `/api/v1/library?path=/prints` | viewer | List a folder (`RemoteFile[]`); `/` lists the two folders |
+| GET | `/api/v1/library/usage` | viewer | Files and bytes per folder, and the free / total space of its disk (`LibraryUsage`) |
+| POST | `/api/v1/library/folders` | operator | New folder (`{ path: parent, name }` → `{ path }`) |
+| POST | `/api/v1/library/rename` | operator | Rename a file or folder in place (`{ path, name }` → `{ path }`); files keep their extension, timelapses keep their thumbnail and history link |
 | GET | `/api/v1/library/timelapses` | viewer | Every timelapse in the library, with its job and printer (`LibraryTimelapse[]`) |
 | GET | `/api/v1/library/download?path=…` | viewer | Download a file |
 | GET | `/api/v1/library/stream?path=…` | viewer | Play a video or image (byte ranges; AVI / MKV transcoded to MP4) |
 | GET | `/api/v1/library/thumbnail?path=…` | viewer | A timelapse's JPEG thumbnail (`<video>.jpg`) |
 | POST | `/api/v1/library/upload?path=/prints` | operator | Add a `.3mf` / `.gcode` under `/prints` (`multipart/form-data`) |
-| DELETE | `/api/v1/library?path=…` | operator | Delete a file (a timelapse's thumbnail and history link with it) |
+| DELETE | `/api/v1/library?path=…` | operator | Delete a file (a timelapse's thumbnail and history link with it), or an empty folder |
 
 ### Filament and costs
 

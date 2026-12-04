@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { finished, pipeline } from 'node:stream/promises';
-import type { JobStatus, LibraryTimelapse, RemoteFile } from '../shared/api.ts';
+import type { JobStatus, LibraryTimelapse, LibraryUsage, RemoteFile } from '../shared/api.ts';
 import { LIBRARY_LINK, LIBRARY_PRINTS, LIBRARY_TIMELAPSES, PRINTER_TIMELAPSES, joinPath, mediaOf, movableToLibrary } from '../shared/files.ts';
 import { jobActive } from '../shared/printer.ts';
 import { safeRemotePath } from './bambu/ftps.ts';
@@ -226,13 +226,118 @@ export async function moveToLibrary(p: ManagedPrinter, input: unknown): Promise<
 
 /** Delete a library file (and a timelapse's thumbnail and job link). */
 export async function removeFromLibrary(input: unknown) {
-  const { path: p, file } = await libraryFile(input);
-  await fsp.rm(file);
+  const { path: p, file } = resolveLibraryPath(input);
+  if (p === '/' || ROOTS.includes(p)) throw new HttpError(400, 'The library folders themselves cannot be deleted');
+  const real = await realFile(p, file);
+  if ((await fsp.stat(real)).isDirectory()) {
+    // Folders only once empty: a whole tree is too easy to lose by mistake.
+    const left = (await fsp.readdir(real)).filter((name) => !hidden(name));
+    if (left.length) throw new HttpError(409, `${p} is not empty`);
+    await fsp.rm(real, { recursive: true });
+    return;
+  }
+  await fsp.rm(real);
   libraryProjects.forget(p);
   if (p.startsWith(`${LIBRARY_TIMELAPSES}/`)) {
-    await fsp.rm(`${file}.jpg`, { force: true });
+    await fsp.rm(`${real}.jpg`, { force: true });
     await db.run('UPDATE print_jobs SET timelapse = NULL WHERE timelapse = ?', `${LIBRARY_LINK}${p}`);
   }
+}
+
+/** A new folder in a library folder; returns its path. */
+export async function createFolder(parentInput: unknown, rawName: string): Promise<string> {
+  const name = validName(rawName);
+  const { path: parent, file } = resolveLibraryPath(parentInput);
+  if (parent === '/') throw new HttpError(400, `Folders go under ${LIBRARY_PRINTS} or ${LIBRARY_TIMELAPSES}`);
+  const real = await realFile(parent, file);
+  try {
+    await fsp.mkdir(path.join(real, name));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'EEXIST') throw new HttpError(409, `${name} already exists`);
+    throw err;
+  }
+  return joinPath(parent, name);
+}
+
+/** A file or folder name typed by a user: refused rather than changed when it isn't usable. */
+function validName(raw: string): string {
+  const name = String(raw ?? '').normalize('NFC').trim();
+  if (!name || name.length > 200 || name.startsWith('.') || name.endsWith(PARTIAL) || /[/\\:*?"<>|\u0000-\u001f\u007f]/.test(name)) {
+    throw new HttpError(400, 'Invalid name');
+  }
+  return name;
+}
+
+const extension = (name: string) => /(\.gcode)?\.[^.]+$/i.exec(name)?.[0].toLowerCase() ?? '';
+
+/**
+ * Rename a file or folder in place. Files keep their extension (a project
+ * stays printable, a video playable); a timelapse brings its thumbnail and
+ * its print's link along, and so does every timelapse of a renamed folder.
+ */
+export async function renameInLibrary(input: unknown, rawName: string): Promise<string> {
+  const name = validName(rawName);
+  const { path: from, file } = resolveLibraryPath(input);
+  if (from === '/' || ROOTS.includes(from)) throw new HttpError(400, 'The library folders themselves cannot be renamed');
+  const real = await realFile(from, file);
+  const isDir = (await fsp.stat(real)).isDirectory();
+  const oldName = from.split('/').pop()!;
+  if (!isDir && extension(name) !== extension(oldName)) throw new HttpError(400, `Keep the ${extension(oldName) || 'same'} extension`);
+  const to = joinPath(from.slice(0, from.length - oldName.length - 1) || '/', name);
+  if (to === from) return to;
+  const target = path.join(path.dirname(real), name);
+  // Same name in another case is the same file on case-insensitive file systems.
+  if (name.toLowerCase() !== oldName.toLowerCase() && (await fsp.access(target).then(() => true, () => false))) {
+    throw new HttpError(409, `${name} already exists`);
+  }
+  await fsp.rename(real, target);
+  libraryProjects.forget(from);
+
+  if (from.startsWith(`${LIBRARY_TIMELAPSES}/`)) {
+    if (!isDir) await fsp.rename(`${real}.jpg`, `${target}.jpg`).catch(() => {});
+    const links = await db.all<{ id: number; timelapse: string }>('SELECT id, timelapse FROM print_jobs WHERE timelapse LIKE ?', `${LIBRARY_LINK}%`);
+    for (const link of links) {
+      const p = link.timelapse.slice(LIBRARY_LINK.length);
+      const moved = p === from ? to : isDir && p.startsWith(`${from}/`) ? `${to}${p.slice(from.length)}` : null;
+      if (moved) await db.run('UPDATE print_jobs SET timelapse = ? WHERE id = ?', `${LIBRARY_LINK}${moved}`, link.id);
+    }
+  }
+  return to;
+}
+
+/** Files and bytes per library folder, and the space left where each one is. */
+export async function libraryUsage(): Promise<LibraryUsage> {
+  const folders: LibraryUsage['folders'] = [];
+  for (const root of ROOTS) {
+    const dir = path.join(config.libraryDir, root);
+    let files = 0;
+    let bytes = 0;
+    const walk = async (d: string, depth: number) => {
+      if (depth > 8) return;
+      const entries = await fsp.readdir(d, { withFileTypes: true }).catch(() => []);
+      for (const entry of entries) {
+        if (hidden(entry.name)) continue;
+        const full = path.join(d, entry.name);
+        if (entry.isDirectory()) await walk(full, depth + 1);
+        else if (entry.isFile()) {
+          const stat = await fsp.stat(full).catch(() => null);
+          // Timelapse thumbnails go with their video.
+          if (stat && !(root === LIBRARY_TIMELAPSES && /\.jpg$/i.test(entry.name))) files += 1;
+          bytes += stat?.size ?? 0;
+        }
+      }
+    };
+    await walk(dir, 0);
+    const fsStats = await fsp.statfs(dir).catch(() => null);
+    folders.push({
+      path: root,
+      files,
+      bytes,
+      freeBytes: fsStats ? fsStats.bavail * fsStats.bsize : null,
+      totalBytes: fsStats ? fsStats.blocks * fsStats.bsize : null,
+    });
+  }
+  return { folders };
 }
 
 /** Save an upload under a library folder (print files only); returns the name it got. */

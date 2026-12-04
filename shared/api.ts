@@ -720,6 +720,11 @@ export interface LibraryTimelapse extends Timelapse {
   folder: string;
 }
 
+/** How full the library is: per folder (/prints, /timelapses), with the disk it is on. */
+export interface LibraryUsage {
+  folders: { path: string; files: number; bytes: number; freeBytes: number | null; totalBytes: number | null }[];
+}
+
 /** Moving a file from a printer to the library. */
 export interface LibraryMoveResult {
   /** Where it was saved in the library. */

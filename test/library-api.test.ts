@@ -232,6 +232,72 @@ describe('library', () => {
     assert.equal((await upload('/timelapses', 'Cube.3mf')).statusCode, 400);
   });
 
+  it('reports how full each folder is', async () => {
+    const res = await call('viewer', 'GET', '/api/library/usage');
+    assert.equal(res.statusCode, 200, res.body);
+    const prints = res.json().folders.find((f: { path: string }) => f.path === '/prints');
+    const timelapses = res.json().folders.find((f: { path: string }) => f.path === '/timelapses');
+    assert.equal(prints.files, 2); // Benchy.gcode.3mf, Cube.3mf
+    assert.equal(prints.bytes, sample.length * 2);
+    // The thumbnail goes with its video.
+    assert.equal(timelapses.files, 1);
+    assert.equal(timelapses.bytes, video.length + 4);
+    assert.ok(prints.freeBytes > 0 && prints.totalBytes >= prints.freeBytes);
+  });
+
+  it('creates folders and renames files and folders (operators only)', async () => {
+    assert.equal((await call('viewer', 'POST', '/api/library/folders', { path: '/prints', name: 'Parts' })).statusCode, 403);
+    const created = await call('operator', 'POST', '/api/library/folders', { path: '/prints', name: 'Parts' });
+    assert.equal(created.statusCode, 200, created.body);
+    assert.deepEqual(created.json(), { path: '/prints/Parts' });
+    assert.equal((await call('operator', 'POST', '/api/library/folders', { path: '/prints', name: 'Parts' })).statusCode, 409);
+    for (const name of ['../x', 'a/b', '.hidden', 'x.part']) {
+      assert.equal((await call('operator', 'POST', '/api/library/folders', { path: '/prints', name })).statusCode, 400, name);
+    }
+    assert.equal((await call('operator', 'POST', '/api/library/folders', { path: '/', name: 'other' })).statusCode, 400);
+
+    const renamed = await call('operator', 'POST', '/api/library/rename', { path: '/prints/Cube.3mf', name: 'Calibration cube.3mf' });
+    assert.equal(renamed.statusCode, 200, renamed.body);
+    assert.deepEqual(renamed.json(), { path: '/prints/Calibration cube.3mf' });
+    assert.ok(fs.existsSync(onDisk('/prints/Calibration cube.3mf')));
+    // Files keep their extension; names can't collide or escape.
+    assert.equal((await call('operator', 'POST', '/api/library/rename', { path: '/prints/Calibration cube.3mf', name: 'Cube.txt' })).statusCode, 400);
+    fs.writeFileSync(onDisk('/prints/Other.3mf'), sample);
+    assert.equal((await call('operator', 'POST', '/api/library/rename', { path: '/prints/Other.3mf', name: 'Calibration cube.3mf' })).statusCode, 409);
+    fs.unlinkSync(onDisk('/prints/Other.3mf'));
+    assert.equal((await call('operator', 'POST', '/api/library/rename', { path: '/prints/Calibration cube.3mf', name: '../x.3mf' })).statusCode, 400);
+    assert.equal((await call('operator', 'POST', '/api/library/rename', { path: '/prints', name: 'files' })).statusCode, 400);
+    assert.equal((await call('operator', 'POST', '/api/library/rename', { path: '/prints/Parts', name: 'Spare parts' })).statusCode, 200);
+    assert.ok(fs.statSync(onDisk('/prints/Spare parts')).isDirectory());
+  });
+
+  it('keeps a renamed timelapse linked to its print, with its thumbnail, also when its folder is renamed', async () => {
+    const from = '/timelapses/Garage X1C/video_2026-03-01_10-00-00.mp4';
+    let res = await call('operator', 'POST', '/api/library/rename', { path: from, name: 'First benchy.mp4' });
+    assert.equal(res.statusCode, 200, res.body);
+    assert.ok(fs.existsSync(onDisk('/timelapses/Garage X1C/First benchy.mp4.jpg')));
+    res = await call('operator', 'POST', '/api/library/rename', { path: '/timelapses/Garage X1C', name: 'Garage' });
+    assert.equal(res.statusCode, 200, res.body);
+    const rows = await db.all<{ timelapse: string | null }>('SELECT timelapse FROM print_jobs WHERE timelapse IS NOT NULL');
+    assert.deepEqual(rows.map((r) => r.timelapse), ['library:/timelapses/Garage/First benchy.mp4']);
+    const gallery = (await call('viewer', 'GET', '/api/library/timelapses')).json();
+    assert.equal(gallery[0].path, '/timelapses/Garage/First benchy.mp4');
+    assert.equal(gallery[0].thumbnail, '/timelapses/Garage/First benchy.mp4.jpg');
+    assert.ok(gallery[0].job);
+    // Back as it was, for the next test.
+    await call('operator', 'POST', '/api/library/rename', { path: '/timelapses/Garage', name: 'Garage X1C' });
+    await call('operator', 'POST', '/api/library/rename', { path: '/timelapses/Garage X1C/First benchy.mp4', name: 'video_2026-03-01_10-00-00.mp4' });
+  });
+
+  it('deletes folders only once empty', async () => {
+    fs.writeFileSync(onDisk('/prints/Spare parts/Bolt.3mf'), sample);
+    assert.equal((await call('operator', 'DELETE', `/api/library?path=${q('/prints/Spare parts')}`)).statusCode, 409);
+    assert.equal((await call('operator', 'DELETE', `/api/library?path=${q('/prints/Spare parts/Bolt.3mf')}`)).statusCode, 200);
+    assert.equal((await call('operator', 'DELETE', `/api/library?path=${q('/prints/Spare parts')}`)).statusCode, 200);
+    assert.equal(fs.existsSync(onDisk('/prints/Spare parts')), false);
+    assert.equal((await call('operator', 'DELETE', `/api/library?path=${q('/timelapses')}`)).statusCode, 400);
+  });
+
   it('deletes library files (operators only) and unlinks deleted timelapses', async () => {
     const saved = '/timelapses/Garage X1C/video_2026-03-01_10-00-00.mp4';
     assert.equal((await call('viewer', 'DELETE', `/api/library?path=${q(saved)}`)).statusCode, 403);
