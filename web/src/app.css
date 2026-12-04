@@ -551,8 +551,19 @@ th {
     gap: 8px;
   }
 
-  .topbar .user {
-    display: none;
+  /* Tables of `.stacked` rows: the first cell takes the full width, the rest share the next line. */
+  table.stacked tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    border-bottom: 1px solid var(--border);
+    padding: 6px 0;
+  }
+  table.stacked td {
+    border-bottom: none;
+    padding: 2px 4px;
+  }
+  table.stacked td:first-child {
+    grid-column: 1 / -1;
   }
 
   .card {

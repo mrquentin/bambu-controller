@@ -11,6 +11,7 @@
   let preview = $state<AccountLinkPreview | null>(null);
   let invalid = $state<string | null>(null);
   let username = $state('');
+  let email = $state('');
   let password = $state('');
   let confirm = $state('');
   let error = $state<string | null>(null);
@@ -19,6 +20,7 @@
   onMount(async () => {
     try {
       preview = await api<AccountLinkPreview>('/api/auth/link', { body: { token } });
+      email = preview.email ?? '';
     } catch (err) {
       invalid = (err as Error).message;
     }
@@ -33,7 +35,10 @@
     }
     busy = true;
     try {
-      const body = preview?.kind === 'invite' ? { token, username, password } : { token, password };
+      const body =
+        preview?.kind === 'invite'
+          ? { token, username, password, ...(preview.email ? {} : { email: email.trim() || null }) }
+          : { token, password };
       await api('/api/auth/link/accept', { body });
       onDone();
     } catch (err) {
@@ -76,6 +81,18 @@
           {t('common.username')}
           <input bind:value={username} autocomplete="username" required minlength={ACCOUNT.username.minLength} maxlength={ACCOUNT.username.maxLength} />
         </label>
+        <label class="field">
+          {preview.email ? t('common.email') : t('link.emailOptional')}
+          <input
+            type="email"
+            bind:value={email}
+            autocomplete="email"
+            readonly={!!preview.email}
+            maxlength={ACCOUNT.email.maxLength}
+            aria-describedby="email-hint"
+          />
+        </label>
+        <span class="muted small" id="email-hint">{t('link.emailHint')}</span>
       {:else}
         <!-- Lets password managers file the new password under the right account. -->
         <input type="text" hidden autocomplete="username" value={preview.username} />

@@ -64,6 +64,45 @@ describe('configuration from environment variables', () => {
     assert.equal(loadConfig({ APP_SECRET: '  ' }).appSecret, null);
   });
 
+  describe('email (SMTP_* and PUBLIC_URL)', () => {
+    const SMTP = { SMTP_HOST: 'mail.example.com', SMTP_FROM: 'Printers <p@example.com>', PUBLIC_URL: 'https://printers.example.com' };
+
+    it('is off without SMTP_HOST, including blank Unraid fields', () => {
+      const c = loadConfig({ SMTP_HOST: '', SMTP_PORT: '', SMTP_FROM: '', PUBLIC_URL: '' });
+      assert.equal(c.smtp, null);
+      assert.equal(c.publicUrl, null);
+    });
+
+    it('reads the settings with defaults (port 587, auto TLS)', () => {
+      const c = loadConfig({ ...SMTP, PUBLIC_URL: 'https://printers.example.com/', SMTP_USER: 'bot', SMTP_PASSWORD: 'p@ss:word' });
+      assert.deepEqual(c.smtp, {
+        host: 'mail.example.com',
+        port: 587,
+        tls: 'auto',
+        user: 'bot',
+        password: 'p@ss:word',
+        from: 'Printers <p@example.com>',
+      });
+      assert.equal(c.publicUrl, 'https://printers.example.com');
+    });
+
+    it('reads the password from SMTP_PASSWORD_FILE', () => {
+      const c = loadConfig({ ...SMTP, SMTP_USER: 'bot', SMTP_PASSWORD_FILE: secretFile('from-file\n') });
+      assert.equal(c.smtp.password, 'from-file');
+    });
+
+    it('fails fast on incomplete or invalid settings', () => {
+      assert.throws(() => loadConfig({ ...SMTP, SMTP_FROM: '' }), /SMTP_FROM is required/);
+      assert.throws(() => loadConfig({ ...SMTP, PUBLIC_URL: '' }), /PUBLIC_URL is required/);
+      assert.throws(() => loadConfig({ ...SMTP, SMTP_USER: 'bot' }), /SMTP_USER and SMTP_PASSWORD go together/);
+      assert.throws(() => loadConfig({ ...SMTP, SMTP_TLS: 'maybe' }), /Invalid SMTP_TLS/);
+      assert.throws(() => loadConfig({ SMTP_FROM: 'x@example.com' }), /need SMTP_HOST/);
+      for (const url of ['printers.local', 'ftp://x', 'https://x/app', 'https://u:p@x', 'https://x/?a=1']) {
+        assert.throws(() => loadConfig({ ...SMTP, PUBLIC_URL: url }), /Invalid PUBLIC_URL/, url);
+      }
+    });
+  });
+
   describe('APP_SECRET_FILE', () => {
     const value = 'Zm9v YmFy+/base64-ish=='; // internal space on purpose
 

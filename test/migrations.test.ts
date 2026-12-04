@@ -223,7 +223,7 @@ test('version 2: existing users become admins, account links are constrained', (
   migrate(db, {}, BASELINE);
   db.prepare(`INSERT INTO users (id, username, password_hash, created_at) VALUES (1, 'admin', 'hash', 100)`).run();
   db.prepare(`INSERT INTO users (id, username, password_hash, created_at) VALUES (2, 'bob', 'hash', 200)`).run();
-  assert.equal(migrate(db), 2);
+  assert.equal(migrate(db, {}, migrations.filter((m) => m.version <= 2)), 2);
 
   assert.deepEqual(
     db.prepare('SELECT username, role FROM users ORDER BY id').all().map((r) => ({ ...r })),

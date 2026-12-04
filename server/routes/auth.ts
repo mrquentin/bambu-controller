@@ -7,7 +7,7 @@ import {
   type CreatedAccountLink,
   type Role,
 } from '../../shared/api.ts';
-import { ACCOUNT, ACCOUNT_LINK } from '../../shared/forms.ts';
+import { ACCOUNT, ACCOUNT_LINK, EMAIL_PATTERN, MAIL_LOCALES, type MailLocale } from '../../shared/forms.ts';
 import { audit, recentAudit } from '../audit.ts';
 import {
   LINK_ID_LENGTH,
@@ -24,25 +24,31 @@ import {
   deleteUserSessions,
   dummyPasswordHash,
   findAccountLink,
-  findUser,
+  findUserByLogin,
   getUser,
   hashPassword,
   listAccountLinks,
   listSessions,
   listUsers,
   loginBlockedFor,
+  loginTaken,
   passwordProblem,
+  recentSelfServiceReset,
   recordLoginFailure,
   revokeAccountLink,
   revokeSession,
+  setEmail,
   setPassword,
   setRole,
   setSessionCookie,
   userCount,
   verifyPassword,
 } from '../auth.ts';
+import { config } from '../config.ts';
 import { db } from '../db.ts';
 import { HttpError } from '../http-error.ts';
+import { log } from '../log.ts';
+import { invitationEmail, mailEnabled, mailer, passwordResetEmail, sendInBackground, testEmail, type MailMessage } from '../mail.ts';
 import { idParams, type IdParams } from '../validation.ts';
 
 interface Credentials {
@@ -54,7 +60,15 @@ const ROLE_RULE = `Role must be one of: ${ROLES.join(', ')}`;
 const roleSchema = { type: 'string', enum: ROLES, errorMessage: ROLE_RULE };
 const LINK_INVALID = 'This link is invalid, expired or already used';
 
-const { username: USERNAME, password: PASSWORD } = ACCOUNT;
+const { username: USERNAME, password: PASSWORD, email: EMAIL } = ACCOUNT;
+const EMAIL_RULE = 'Enter a valid email address';
+const emailProperty = { type: 'string', maxLength: EMAIL.maxLength, errorMessage: EMAIL_RULE };
+/** Clearing an address: null or an empty string. */
+const emailOrNull = { type: ['string', 'null'], maxLength: EMAIL.maxLength, errorMessage: EMAIL_RULE };
+const localeProperty = { type: 'string', enum: MAIL_LOCALES, errorMessage: `Locale must be one of: ${MAIL_LOCALES.join(', ')}` };
+/** Self-service resets: at most one email per account in this window (no mail bombing). */
+const SELF_RESET_COOLDOWN_MS = 5 * 60_000;
+const MAIL_OFF = 'Email is not set up on this server (SMTP_HOST)';
 const USERNAME_RULE = `Username must be ${USERNAME.minLength}–${USERNAME.maxLength} characters (letters, digits, . _ - @)`;
 const PASSWORD_MESSAGES = { maxLength: `Password is too long (max ${PASSWORD.maxLength} characters)`, type: 'Password must be a string' };
 
@@ -69,13 +83,16 @@ const newCredentialsBody = {
   },
 };
 
-/** Login: any malformed input gets the same message as a wrong password (no hint about the account). */
+/**
+ * Login: `username` is a username or an email address. Any malformed input
+ * gets the same message as a wrong password (no hint about the account).
+ */
 const loginBody = {
   type: 'object',
   required: ['username', 'password'],
   additionalProperties: false,
   properties: {
-    username: { type: 'string', maxLength: USERNAME.maxLength, errorMessage: 'Invalid username or password' },
+    username: { type: 'string', maxLength: EMAIL.maxLength, errorMessage: 'Invalid username or password' },
     password: { type: 'string', maxLength: PASSWORD.maxLength, errorMessage: 'Invalid username or password' },
   },
 };
@@ -90,10 +107,55 @@ const passwordChangeBody = {
   },
 };
 
-/** Admin-created accounts: same as above plus the role. */
+/** Admin-created accounts: same as above plus the role and an optional email. */
 const newUserBody = {
   ...newCredentialsBody,
-  properties: { ...newCredentialsBody.properties, role: roleSchema },
+  properties: { ...newCredentialsBody.properties, role: roleSchema, email: emailOrNull },
+};
+
+const adminEmailBody = {
+  type: 'object',
+  required: ['email'],
+  additionalProperties: false,
+  properties: { email: emailOrNull },
+};
+
+/** Changing one's own address needs the password: it controls password resets. */
+const ownEmailBody = {
+  type: 'object',
+  required: ['email', 'password'],
+  additionalProperties: false,
+  properties: {
+    email: emailOrNull,
+    password: { type: 'string', maxLength: PASSWORD.maxLength, errorMessage: 'Current password is incorrect' },
+  },
+};
+
+const forgotBody = {
+  type: 'object',
+  required: ['login'],
+  additionalProperties: false,
+  properties: {
+    login: { type: 'string', maxLength: EMAIL.maxLength, errorMessage: 'Enter your username or email' },
+    locale: localeProperty,
+  },
+};
+
+const resetLinkBody = {
+  type: 'object',
+  additionalProperties: false,
+  properties: { send: { type: 'boolean' }, locale: localeProperty },
+};
+
+/** For routes whose body is optional: a POST without one validates as {}. */
+const emptyBodyIsObject = async (request: { body: unknown }) => {
+  request.body ??= {};
+};
+
+const mailTestBody = {
+  type: 'object',
+  additionalProperties: false,
+  properties: { locale: localeProperty },
 };
 
 const roleBody = {
@@ -119,6 +181,9 @@ const inviteBody = {
       maxLength: ACCOUNT_LINK.note.maxLength,
       errorMessage: `Note is too long (max ${ACCOUNT_LINK.note.maxLength} characters)`,
     },
+    /** Send the invitation to this address (needs SMTP); the account gets it. */
+    email: emailProperty,
+    locale: localeProperty,
   },
 };
 
@@ -138,6 +203,8 @@ const linkAcceptBody = {
     token: tokenProperty,
     username: { type: 'string', maxLength: USERNAME.maxLength, errorMessage: USERNAME_RULE },
     password: { type: 'string', maxLength: PASSWORD.maxLength, errorMessage: PASSWORD_MESSAGES },
+    /** Invitations not sent by email: an optional address for the new account. */
+    email: emailOrNull,
   },
 };
 
@@ -167,6 +234,33 @@ function validCredentials(body: Credentials): Credentials {
   return { username, password };
 }
 
+/** Trimmed address, null when blank; throws on an invalid one. */
+function validEmail(value: string | null | undefined): string | null {
+  const email = value?.trim() ?? '';
+  if (!email) return null;
+  if (email.length > EMAIL.maxLength || !EMAIL_PATTERN.test(email)) throw new HttpError(400, EMAIL_RULE);
+  return email;
+}
+
+/** A new username or address must not be any other account's username or address (both sign in). */
+function assertLoginFree(value: string | null, kind: 'username' | 'email', exceptUserId: number | null = null) {
+  // No value (no email given) is never taken: NULL matches nothing in SQL.
+  if (loginTaken(value, exceptUserId)) {
+    throw new HttpError(409, kind === 'username' ? 'That username already exists' : 'Another account already uses this email');
+  }
+}
+
+/** Send now and report failures to the caller (admin actions, where the admin can retry). */
+async function sendOrFail(message: MailMessage, onFailure: () => void) {
+  try {
+    await mailer.send(message);
+  } catch (err) {
+    onFailure();
+    log.error({ err }, 'email not sent');
+    throw new HttpError(502, `The email could not be sent: ${(err as Error).message}`.slice(0, 300));
+  }
+}
+
 /** Run `fn` in a write transaction (synchronous: node:sqlite). */
 function transaction<T>(fn: () => T): T {
   db.exec('BEGIN IMMEDIATE');
@@ -185,6 +279,7 @@ export async function authRoutes(app: FastifyInstance) {
   app.get('/api/auth/state', async (request): Promise<AuthState> => ({
     setupRequired: userCount() === 0,
     user: request.user,
+    mail: mailEnabled(),
   }));
 
   app.post<{ Body: Credentials }>('/api/auth/setup', { config: credentialLimit, schema: { body: newCredentialsBody } }, async (request, reply) => {
@@ -198,8 +293,11 @@ export async function authRoutes(app: FastifyInstance) {
   });
 
   app.post<{ Body: Credentials }>('/api/auth/login', { config: credentialLimit, schema: { body: loginBody } }, async (request, reply) => {
-    const username = request.body.username.trim();
+    const login = request.body.username.trim();
     const password = request.body.password;
+    const user = findUserByLogin(login);
+    // Throttle per account, however it is named (username or email).
+    const username = user?.username ?? login;
     const blocked = loginBlockedFor(request.ip, username);
     if (blocked > 0) {
       audit(request, { action: 'auth.login', outcome: 'blocked', username });
@@ -207,7 +305,6 @@ export async function authRoutes(app: FastifyInstance) {
         .code(429)
         .send({ error: `Too many failed attempts. Try again in ${Math.ceil(blocked / 60_000)} min.` });
     }
-    const user = findUser(username);
     const ok = await verifyPassword(password, user?.password_hash ?? (await dummyPasswordHash()));
     if (!user || !ok) {
       const locked = recordLoginFailure(request.ip, username);
@@ -228,6 +325,40 @@ export async function authRoutes(app: FastifyInstance) {
     return { ok: true };
   });
 
+  /**
+   * "Forgot password?": emails a reset link when the account has an address.
+   * Always the same answer, sent before the email goes out, so it reveals
+   * neither whether the account exists nor whether it has an address.
+   */
+  app.post<{ Body: { login: string; locale?: MailLocale } }>(
+    '/api/auth/forgot',
+    { config: { rateLimit: { max: 5, timeWindow: '1 minute' } }, schema: { body: forgotBody } },
+    async (request, reply) => {
+      if (!mailEnabled()) return reply.code(400).send({ error: MAIL_OFF });
+      const login = request.body.login.trim();
+      const user = findUserByLogin(login); // an empty login matches no account
+      if (!user?.email) {
+        audit(request, { action: 'auth.forgot', outcome: 'failure', username: login, detail: { reason: user ? 'no email' : 'unknown' } });
+      } else if (recentSelfServiceReset(user.id, SELF_RESET_COOLDOWN_MS)) {
+        audit(request, { action: 'auth.forgot', outcome: 'blocked', username: user.username, detail: { reason: 'cooldown' } });
+      } else {
+        const created = createAccountLink({ kind: 'reset', userId: user.id }, null, ACCOUNT_LINK.resetHours * 3_600_000);
+        sendInBackground(
+          passwordResetEmail({
+            to: user.email,
+            token: created.token,
+            username: user.username,
+            expiresAt: created.link.expiresAt,
+            locale: request.body.locale ?? 'en',
+          }),
+          'password reset (self-service)',
+        );
+        audit(request, { action: 'auth.forgot', username: user.username, detail: { link: created.link.id } });
+      }
+      return { ok: true };
+    },
+  );
+
   // Invitation and password reset links, used by people who aren't signed in.
   app.post<{ Body: { token: string } }>(
     '/api/auth/link',
@@ -235,11 +366,11 @@ export async function authRoutes(app: FastifyInstance) {
     async (request, reply): Promise<AccountLinkPreview | void> => {
       const link = findAccountLink(request.body.token);
       if (!link) return reply.code(404).send({ error: LINK_INVALID });
-      return { kind: link.kind, role: link.role, username: link.username, expiresAt: link.expiresAt };
+      return { kind: link.kind, role: link.role, username: link.username, email: link.email, expiresAt: link.expiresAt };
     },
   );
 
-  app.post<{ Body: { token: string; username?: string; password: string } }>(
+  app.post<{ Body: { token: string; username?: string; password: string; email?: string | null } }>(
     '/api/auth/link/accept',
     { config: credentialLimit, schema: { body: linkAcceptBody } },
     async (request, reply) => {
@@ -251,15 +382,19 @@ export async function authRoutes(app: FastifyInstance) {
 
       if (link.kind === 'invite') {
         const creds = validCredentials({ username: request.body.username ?? '', password: request.body.password });
-        if (findUser(creds.username)) return reply.code(409).send({ error: 'That username already exists' });
+        // An emailed invitation fixes the address (it reached that mailbox).
+        const email = link.email ?? validEmail(request.body.email);
+        assertLoginFree(creds.username, 'username');
+        assertLoginFree(email, 'email');
         const hash = await hashPassword(creds.password);
         // Using up the link and creating the account succeed or fail together.
         const userId = transaction(() => {
           if (!consumeAccountLink(link.tokenHash)) return null;
-          if (findUser(creds.username)) throw new HttpError(409, 'That username already exists');
+          assertLoginFree(creds.username, 'username');
+          assertLoginFree(email, 'email');
           const result = db
-            .prepare('INSERT INTO users (username, password_hash, role, created_at) VALUES (?, ?, ?, ?)')
-            .run(creds.username, hash, link.role!, Date.now());
+            .prepare('INSERT INTO users (username, password_hash, role, email, created_at) VALUES (?, ?, ?, ?, ?)')
+            .run(creds.username, hash, link.role!, email, Date.now());
           return Number(result.lastInsertRowid);
         });
         if (userId === null) return reply.code(404).send({ error: LINK_INVALID });
@@ -318,6 +453,23 @@ export async function accountRoutes(app: FastifyInstance) {
     },
   );
 
+  app.put<{ Body: { email: string | null; password: string } }>(
+    '/api/auth/email',
+    { config: { ...credentialLimit, ...self }, schema: { body: ownEmailBody } },
+    async (request, reply) => {
+      const user = getUser(request.user!.id)!;
+      if (!(await verifyPassword(request.body.password, user.password_hash))) {
+        audit(request, { action: 'auth.email_change', outcome: 'failure' });
+        return reply.code(400).send({ error: 'Current password is incorrect' });
+      }
+      const email = validEmail(request.body.email);
+      assertLoginFree(email, 'email', user.id);
+      setEmail(user.id, email);
+      audit(request, { action: 'auth.email_change', detail: { from: user.email, to: email } });
+      return { ok: true };
+    },
+  );
+
   app.get('/api/auth/sessions', async (request) =>
     listSessions(request.user!.id, request.cookies[SESSION_COOKIE]),
   );
@@ -342,15 +494,31 @@ export async function accountRoutes(app: FastifyInstance) {
 
   app.get('/api/users', { config: admin }, async () => listUsers());
 
-  app.post<{ Body: Credentials & { role?: Role } }>(
+  app.post<{ Body: Credentials & { role?: Role; email?: string | null } }>(
     '/api/users',
     { config: { ...credentialLimit, ...admin }, schema: { body: newUserBody } },
-    async (request, reply) => {
+    async (request) => {
       const creds = validCredentials(request.body);
       const role = request.body.role ?? 'viewer';
-      if (findUser(creds.username)) return reply.code(409).send({ error: 'That username already exists' });
-      await createUser(creds.username, creds.password, role);
-      audit(request, { action: 'user.create', detail: { target: creds.username, role } });
+      const email = validEmail(request.body.email);
+      assertLoginFree(creds.username, 'username');
+      assertLoginFree(email, 'email');
+      await createUser(creds.username, creds.password, role, email);
+      audit(request, { action: 'user.create', detail: { target: creds.username, role, email } });
+      return { ok: true };
+    },
+  );
+
+  app.put<{ Params: IdParams; Body: { email: string | null } }>(
+    '/api/users/:id/email',
+    { config: admin, schema: { params: idParams, body: adminEmailBody } },
+    async (request, reply) => {
+      const target = getUser(Number(request.params.id));
+      if (!target) return reply.code(404).send({ error: 'User not found' });
+      const email = validEmail(request.body.email);
+      assertLoginFree(email, 'email', target.id);
+      setEmail(target.id, email);
+      audit(request, { action: 'user.email_change', detail: { target: target.username, from: target.email, to: email } });
       return { ok: true };
     },
   );
@@ -381,32 +549,85 @@ export async function accountRoutes(app: FastifyInstance) {
     return { ok: true };
   });
 
-  app.post<{ Params: IdParams }>(
+  app.post<{ Params: IdParams; Body: { send?: boolean; locale?: MailLocale } | undefined }>(
     '/api/users/:id/reset-link',
-    { config: admin, schema: { params: idParams } },
+    { config: admin, preValidation: emptyBodyIsObject, schema: { params: idParams, body: resetLinkBody } },
     async (request, reply): Promise<CreatedAccountLink | void> => {
       const id = Number(request.params.id);
       if (id === request.user!.id) return reply.code(400).send({ error: 'Change your own password in Settings instead' });
       const target = getUser(id);
       if (!target) return reply.code(404).send({ error: 'User not found' });
+      const send = request.body?.send === true;
+      if (send && !mailEnabled()) return reply.code(400).send({ error: MAIL_OFF });
+      if (send && !target.email) return reply.code(400).send({ error: 'This account has no email address' });
       const created = createAccountLink({ kind: 'reset', userId: id }, request.user!.id, ACCOUNT_LINK.resetHours * 3_600_000);
-      audit(request, { action: 'user.reset_link', detail: { target: target.username, link: created.link.id } });
+      if (send) {
+        const message = passwordResetEmail({
+          to: target.email!,
+          token: created.token,
+          username: target.username,
+          expiresAt: created.link.expiresAt,
+          locale: request.body?.locale ?? 'en',
+        });
+        await sendOrFail(message, () => revokeAccountLink(created.link.id));
+        created.emailedTo = target.email;
+      }
+      audit(request, { action: 'user.reset_link', detail: { target: target.username, link: created.link.id, emailed: send } });
       return created;
     },
   );
 
   app.get('/api/account-links', { config: admin }, async (): Promise<AccountLinkInfo[]> => listAccountLinks());
 
-  app.post<{ Body: { role: Role; hours?: number; note?: string } }>(
+  app.post<{ Body: { role: Role; hours?: number; note?: string; email?: string; locale?: MailLocale } }>(
     '/api/account-links',
     { config: admin, schema: { body: inviteBody } },
-    async (request): Promise<CreatedAccountLink> => {
+    async (request, reply): Promise<CreatedAccountLink | void> => {
       const { role } = request.body;
       const hours = request.body.hours ?? ACCOUNT_LINK.defaultInviteHours;
       const note = request.body.note?.trim() || null;
-      const created = createAccountLink({ kind: 'invite', role, note }, request.user!.id, hours * 3_600_000);
-      audit(request, { action: 'user.invite', detail: { role, hours, note, link: created.link.id } });
+      const email = validEmail(request.body.email);
+      if (email && !mailEnabled()) return reply.code(400).send({ error: MAIL_OFF });
+      assertLoginFree(email, 'email');
+      const created = createAccountLink({ kind: 'invite', role, note, email }, request.user!.id, hours * 3_600_000);
+      if (email) {
+        const message = invitationEmail({
+          to: email,
+          token: created.token,
+          role,
+          invitedBy: request.user!.username,
+          expiresAt: created.link.expiresAt,
+          locale: request.body.locale ?? 'en',
+        });
+        await sendOrFail(message, () => revokeAccountLink(created.link.id));
+        created.emailedTo = email;
+      }
+      audit(request, { action: 'user.invite', detail: { role, hours, note, email, link: created.link.id } });
       return created;
+    },
+  );
+
+  /** Email status for the admin page, and a test message to the admin's own address. */
+  app.get('/api/mail', { config: admin }, async () => ({
+    enabled: mailEnabled(),
+    from: config.smtp?.from ?? null,
+    publicUrl: config.publicUrl,
+  }));
+
+  app.post<{ Body: { locale?: MailLocale } | undefined }>(
+    '/api/mail/test',
+    {
+      config: { ...admin, rateLimit: { max: 5, timeWindow: '1 minute' } },
+      preValidation: emptyBodyIsObject,
+      schema: { body: mailTestBody },
+    },
+    async (request, reply) => {
+      if (!mailEnabled()) return reply.code(400).send({ error: MAIL_OFF });
+      const to = request.user!.email;
+      if (!to) return reply.code(400).send({ error: 'Add an email address to your account first (Settings → Profile)' });
+      await sendOrFail(testEmail({ to, locale: request.body?.locale ?? 'en' }), () => {});
+      audit(request, { action: 'mail.test', detail: { to } });
+      return { ok: true, to };
     },
   );
 

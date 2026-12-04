@@ -26,6 +26,13 @@ services:
       # TRUST_PROXY: "true"     # when behind a reverse proxy
       # TLS_CERT_FILE: /certs/fullchain.pem   # or terminate HTTPS here
       # TLS_KEY_FILE: /certs/privkey.pem
+      # Optional email (invitations, password resets); see README:
+      # SMTP_HOST: smtp.example.com
+      # SMTP_PORT: "587"
+      # SMTP_USER: printers@example.com
+      # SMTP_PASSWORD: ${SMTP_PASSWORD}
+      # SMTP_FROM: "Bambu Controller <printers@example.com>"
+      # PUBLIC_URL: https://printers.example.com
     volumes:
       - ./data:/data
     # Container hardening

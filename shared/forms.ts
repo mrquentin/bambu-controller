@@ -8,7 +8,18 @@ import type { CameraSetting } from './printer.ts';
 export const ACCOUNT = {
   username: { minLength: 3, maxLength: 32 },
   password: { minLength: 10, maxLength: 256 },
+  email: { maxLength: 254 },
 };
+
+/**
+ * Deliberately simple: one @, a dot in the domain, no spaces, quotes, angle
+ * brackets or separators (nothing that could alter a mail header).
+ */
+export const EMAIL_PATTERN = /^[^\s@<>()",;:\\[\]]+@[^\s@<>()",;:\\[\].]+(\.[^\s@<>()",;:\\[\].]+)+$/;
+
+/** UI languages emails can be written in. */
+export const MAIL_LOCALES = ['en', 'fr'] as const;
+export type MailLocale = (typeof MAIL_LOCALES)[number];
 
 /** Invitation and password reset links (see AccountLinkInfo). */
 export const ACCOUNT_LINK = {

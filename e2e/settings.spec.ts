@@ -1,7 +1,7 @@
 import { ADMIN, card, expect, test } from './fixtures.ts';
 
 test('change password shows validation errors and keeps the old password', async ({ page }) => {
-  await page.goto('/#/settings');
+  await page.goto('/#/settings/password');
   const form = card(page, 'Change password');
   await expect(form).toBeVisible();
   const current = form.getByLabel('Current password');
@@ -31,5 +31,52 @@ test('change password shows validation errors and keeps the old password', async
 
   // Nothing changed: the session is still valid.
   await page.reload();
-  await expect(page.getByRole('button', { name: 'Log out' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Account' })).toBeVisible();
+});
+
+test('the account menu leads to settings, whose side menu switches sections', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Account' }).click();
+  const menu = page.getByRole('menu');
+  await expect(menu.getByText('Administrator')).toBeVisible();
+  await menu.getByRole('menuitem', { name: 'Settings' }).click();
+  await expect(menu).toBeHidden();
+  await expect(page.getByRole('heading', { name: 'Settings', level: 1 })).toBeVisible();
+
+  const sections = page.getByRole('navigation', { name: 'Settings sections' });
+  await expect(sections.getByRole('link', { name: 'Profile' })).toHaveAttribute('aria-current', 'page');
+  await expect(card(page, 'Profile').getByText('Administrator')).toBeVisible();
+
+  await sections.getByRole('link', { name: 'Password' }).click();
+  await expect(card(page, 'Change password')).toBeVisible();
+
+  await sections.getByRole('link', { name: 'Security log' }).click();
+  await expect(page).toHaveURL(/#\/settings\/security$/);
+  await expect(card(page, 'Security log')).toBeVisible();
+  await expect(card(page, 'Change password')).toHaveCount(0);
+
+  // Without SMTP, the Email section explains how to set it up.
+  await sections.getByRole('link', { name: 'Email' }).click();
+  await expect(card(page, 'Email').getByText('Not set up')).toBeVisible();
+  await expect(page.getByText('SMTP_HOST')).toBeVisible();
+
+  // Escape closes the menu.
+  await page.getByRole('button', { name: 'Account' }).click();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('menu')).toBeHidden();
+});
+
+test('forgot password without SMTP points to an administrator', async ({ browser }) => {
+  const context = await browser.newContext({ storageState: undefined });
+  try {
+    const page = await context.newPage();
+    await page.goto('/');
+    await expect(page.getByLabel('Username or email')).toBeVisible();
+    await page.getByRole('button', { name: 'Forgot password?' }).click();
+    await expect(page.getByText('Ask an administrator for a password reset link')).toBeVisible();
+    await page.getByRole('button', { name: 'Back to sign in' }).click();
+    await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible();
+  } finally {
+    await context.close();
+  }
 });
