@@ -5,6 +5,8 @@ import fastifyMultipart from '@fastify/multipart';
 import fastifyRateLimit from '@fastify/rate-limit';
 import fastifyStatic from '@fastify/static';
 import Fastify from 'fastify';
+import { apiTokenBlockedFor, recordApiTokenFailure, userFromApiToken } from './api-tokens.ts';
+import { audit } from './audit.ts';
 import { SESSION_COOKIE, requireAuth, userFromToken } from './auth.ts';
 import { config } from './config.ts';
 import { HttpError } from './http-error.ts';
@@ -17,7 +19,26 @@ import { jobRoutes } from './routes/job.ts';
 import { mediaRoutes } from './routes/media.ts';
 import { printerRoutes } from './routes/printers.ts';
 import { pushRoutes } from './routes/push.ts';
+import { tokenRoutes } from './routes/tokens.ts';
 import { ajvOptions, formatValidationError } from './validation.ts';
+
+/** The versioned API (docs/API.md): `/api/v1/<path>` serves the same routes as `/api/<path>`. */
+export const API_V1 = '/api/v1';
+
+/** `/api/v1/printers?x` → `/api/printers?x`; anything else unchanged. */
+export function rewriteVersionedUrl(url: string): string {
+  if (!url.startsWith(API_V1)) return url;
+  const rest = url.slice(API_V1.length);
+  return rest === '' || rest[0] === '/' || rest[0] === '?' ? `/api${rest}` : url;
+}
+
+/** `Authorization: Bearer <token>` → the token; undefined without that header, '' when malformed. */
+function bearerToken(header: string | undefined): string | undefined {
+  if (!header) return undefined;
+  const [scheme, token, extra] = header.trim().split(/\s+/);
+  if (scheme?.toLowerCase() !== 'bearer') return undefined;
+  return token && !extra ? token : '';
+}
 
 /** Build the Fastify app (routes, security hooks, static UI) without listening. */
 export async function buildApp() {
@@ -35,6 +56,9 @@ export async function buildApp() {
     requestTimeout: 0, // streams (camera, SSE, video) are long-lived by design
     ajv: ajvOptions,
     schemaErrorFormatter: formatValidationError,
+    // Routes are declared once, under /api; the versioned prefix maps onto them
+    // before routing, so every hook (auth, CSRF, rate limit) sees /api/... paths.
+    rewriteUrl: (req) => rewriteVersionedUrl(req.url ?? '/'),
   });
 
   /**
@@ -82,17 +106,43 @@ export async function buildApp() {
   });
 
   app.decorateRequest('user', null);
+  app.decorateRequest('apiToken', null);
   app.addHook('onRequest', async (request, reply) => {
     // Set on the raw response so hijacked streaming responses (SSE, camera,
     // video) carry the same headers.
     for (const [name, value] of Object.entries(SECURITY_HEADERS)) reply.raw.setHeader(name, value);
-    if (request.url.startsWith('/api/')) reply.raw.setHeader('Cache-Control', 'no-store');
-    request.user = userFromToken(request.cookies[SESSION_COOKIE]);
+    if (!request.url.startsWith('/api/')) return;
+    reply.raw.setHeader('Cache-Control', 'no-store');
+
+    // An Authorization header means a script or integration: the token alone
+    // decides, a session cookie sent along is ignored.
+    const bearer = bearerToken(request.headers.authorization);
+    if (bearer === undefined) {
+      request.user = userFromToken(request.cookies[SESSION_COOKIE]);
+      return;
+    }
+    const blocked = apiTokenBlockedFor(request.ip);
+    if (blocked > 0) {
+      reply.header('Retry-After', String(Math.ceil(blocked / 1000)));
+      return reply.code(429).send({ error: `Too many invalid API tokens. Try again in ${Math.ceil(blocked / 60_000)} min.` });
+    }
+    const found = bearer ? userFromApiToken(bearer, request.ip) : null;
+    if (!found) {
+      if (recordApiTokenFailure(request.ip)) {
+        audit(request, { action: 'auth.token', outcome: 'blocked', username: null, detail: { lockout: true } });
+      }
+      reply.header('WWW-Authenticate', 'Bearer error="invalid_token"');
+      return reply.code(401).send({ error: 'Invalid or expired API token' });
+    }
+    request.user = found.user;
+    request.apiToken = found.token;
   });
 
   // State-changing API calls must be JSON or multipart and carry a custom header:
   // browsers can't send those cross-site without a CORS preflight (which is never
   // granted), and session cookies are SameSite=Strict — together this closes CSRF.
+  // Requests authenticated by an API token skip the header: a browser never
+  // attaches the Authorization header by itself, so they can't be forged.
   app.addHook('preValidation', async (request, reply) => {
     if (!request.url.startsWith('/api/') || ['GET', 'HEAD', 'OPTIONS'].includes(request.method)) return;
     const type = request.headers['content-type'] ?? '';
@@ -100,7 +150,7 @@ export async function buildApp() {
     if (hasBody && !type.startsWith('application/json') && !type.startsWith('multipart/form-data')) {
       return reply.code(415).send({ error: 'Unsupported content type' });
     }
-    if (!request.headers['x-requested-with']) {
+    if (!request.headers['x-requested-with'] && !request.apiToken) {
       return reply.code(403).send({ error: 'Missing X-Requested-With header' });
     }
   });
@@ -124,6 +174,7 @@ export async function buildApp() {
     // Before validation, so anonymous callers get 401 rather than a schema error.
     signedIn.addHook('preValidation', requireAuth);
     await signedIn.register(accountRoutes);
+    await signedIn.register(tokenRoutes);
     await signedIn.register(printerRoutes);
     await signedIn.register(controlRoutes);
     await signedIn.register(fileRoutes);

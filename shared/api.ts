@@ -2,6 +2,14 @@
  * Shapes of the HTTP API: what the server sends and the web UI reads.
  * Server code annotates its responses with these types, so a change on one
  * side fails the type check on the other.
+ *
+ * This file is the contract of the versioned REST API, `/api/v1/...` (see
+ * docs/API.md). Within v1, changes must stay backward compatible: add
+ * optional request fields and new response fields or endpoints, but never
+ * remove or rename a field, change its type or meaning, or tighten what a
+ * request accepts. A breaking change needs a new version (`/api/v2`) while v1
+ * keeps working. The unversioned `/api/...` paths are the web UI's and serve
+ * the same handlers.
  */
 import type { CameraKind, CameraSetting, ConnectionStatus } from './printer.ts';
 
@@ -93,6 +101,36 @@ export interface SessionInfo {
   ip: string | null;
   userAgent: string | null;
   current: boolean;
+}
+
+/**
+ * A personal API token, for scripts and integrations (Home Assistant, …): sent
+ * as `Authorization: Bearer <token>`. Only a hash of the token is stored; the
+ * token itself is shown once, when it is created.
+ */
+export interface ApiTokenInfo {
+  id: number;
+  name: string;
+  /** The first characters of the token, to recognize it (`bc_AbCd`). */
+  hint: string;
+  /**
+   * The most the token may do. A request made with it gets the lesser of this
+   * and its owner's current role, so demoting the owner limits the token too.
+   */
+  role: Role;
+  /** The owner's account. */
+  username: string;
+  createdAt: number;
+  /** null: never expires. */
+  expiresAt: number | null;
+  lastUsedAt: number | null;
+  lastUsedIp: string | null;
+}
+
+/** Answer to creating a token: the secret, only ever sent this once. */
+export interface CreatedApiToken {
+  token: string;
+  info: ApiTokenInfo;
 }
 
 export interface AuditRecord {

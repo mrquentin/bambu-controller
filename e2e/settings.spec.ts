@@ -1,4 +1,5 @@
-import { ADMIN, card, expect, test } from './fixtures.ts';
+import { request as playwrightRequest } from '@playwright/test';
+import { ADMIN, card, clickAndConfirm, expect, test } from './fixtures.ts';
 
 test('change password shows validation errors and keeps the old password', async ({ page }) => {
   await page.goto('/#/settings/password');
@@ -78,5 +79,39 @@ test('forgot password without SMTP points to an administrator', async ({ browser
     await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible();
   } finally {
     await context.close();
+  }
+});
+
+test('an API token is created once, works as a bearer token on /api/v1 and can be revoked', async ({ page, baseURL }) => {
+  await page.goto('/#/settings/tokens');
+  const tokens = card(page, 'API tokens');
+  // Unique per run: a retry runs against the same server.
+  const name = `e2e ${Date.now()}`;
+  await tokens.getByLabel('Name').fill(name);
+  await tokens.getByLabel('Role').selectOption('viewer');
+  await tokens.getByRole('button', { name: 'Create token' }).click();
+  const input = tokens.getByLabel('Token', { exact: true });
+  await expect(input).toHaveValue(/^bc_[\w-]{43}$/);
+  const token = await input.inputValue();
+  const row = tokens.getByRole('row').filter({ hasText: name });
+  await expect(row).toContainText('Viewer');
+  await expect(row).toContainText(token.slice(0, 7));
+
+  // A script: no cookie, no CSRF header, just the token.
+  const script = await playwrightRequest.newContext({ baseURL, extraHTTPHeaders: { Authorization: `Bearer ${token}` } });
+  try {
+    const state = await script.get('/api/v1/auth/state');
+    expect(state.ok()).toBe(true);
+    expect((await state.json()).user).toMatchObject({ username: ADMIN.username, role: 'viewer' });
+    expect((await script.get('/api/v1/printers')).ok()).toBe(true);
+    expect((await script.get('/api/v1/tokens')).status()).toBe(403);
+
+    await page.reload();
+    await expect(row).not.toContainText('never used');
+    await clickAndConfirm(page, row.getByRole('button', { name: 'Revoke' }));
+    await expect(row).toHaveCount(0);
+    expect((await script.get('/api/v1/printers')).status()).toBe(401);
+  } finally {
+    await script.dispose();
   }
 });

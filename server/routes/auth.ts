@@ -429,12 +429,15 @@ export async function authRoutes(app: FastifyInstance) {
 /** Routes every signed-in user may call, whatever their role. */
 const self = { access: 'viewer' as const };
 const admin = { access: 'admin' as const };
+/** Account security and user administration: browser sessions only, never API tokens. */
+const ownAccount = { ...self, sessionOnly: true };
+const userAdmin = { ...admin, sessionOnly: true };
 
 /** The signed-in user's password and sessions, user management and the audit log. */
 export async function accountRoutes(app: FastifyInstance) {
   app.post<{ Body: { current: string; next: string } }>(
     '/api/auth/password',
-    { config: { ...credentialLimit, ...self }, schema: { body: passwordChangeBody } },
+    { config: { ...credentialLimit, ...ownAccount }, schema: { body: passwordChangeBody } },
     async (request, reply) => {
       const user = getUser(request.user!.id)!;
       const { current, next } = request.body;
@@ -455,7 +458,7 @@ export async function accountRoutes(app: FastifyInstance) {
 
   app.put<{ Body: { email: string | null; password: string } }>(
     '/api/auth/email',
-    { config: { ...credentialLimit, ...self }, schema: { body: ownEmailBody } },
+    { config: { ...credentialLimit, ...ownAccount }, schema: { body: ownEmailBody } },
     async (request, reply) => {
       const user = getUser(request.user!.id)!;
       if (!(await verifyPassword(request.body.password, user.password_hash))) {
@@ -470,13 +473,13 @@ export async function accountRoutes(app: FastifyInstance) {
     },
   );
 
-  app.get('/api/auth/sessions', async (request) =>
+  app.get('/api/auth/sessions', { config: ownAccount }, async (request) =>
     listSessions(request.user!.id, request.cookies[SESSION_COOKIE]),
   );
 
   app.delete<{ Params: { id: string } }>(
     '/api/auth/sessions/:id',
-    { config: self, schema: { params: sessionParams } },
+    { config: ownAccount, schema: { params: sessionParams } },
     async (request, reply) => {
       if (!revokeSession(request.user!.id, request.params.id)) return reply.code(404).send({ error: 'Session not found' });
       audit(request, { action: 'auth.session_revoke' });
@@ -484,7 +487,7 @@ export async function accountRoutes(app: FastifyInstance) {
     },
   );
 
-  app.post('/api/auth/sessions/revoke-others', { config: self }, async (request) => {
+  app.post('/api/auth/sessions/revoke-others', { config: ownAccount }, async (request) => {
     deleteUserSessions(request.user!.id, request.cookies[SESSION_COOKIE]);
     audit(request, { action: 'auth.session_revoke_others' });
     return { ok: true };
@@ -496,7 +499,7 @@ export async function accountRoutes(app: FastifyInstance) {
 
   app.post<{ Body: Credentials & { role?: Role; email?: string | null } }>(
     '/api/users',
-    { config: { ...credentialLimit, ...admin }, schema: { body: newUserBody } },
+    { config: { ...credentialLimit, ...userAdmin }, schema: { body: newUserBody } },
     async (request) => {
       const creds = validCredentials(request.body);
       const role = request.body.role ?? 'viewer';
@@ -511,7 +514,7 @@ export async function accountRoutes(app: FastifyInstance) {
 
   app.put<{ Params: IdParams; Body: { email: string | null } }>(
     '/api/users/:id/email',
-    { config: admin, schema: { params: idParams, body: adminEmailBody } },
+    { config: userAdmin, schema: { params: idParams, body: adminEmailBody } },
     async (request, reply) => {
       const target = getUser(Number(request.params.id));
       if (!target) return reply.code(404).send({ error: 'User not found' });
@@ -525,7 +528,7 @@ export async function accountRoutes(app: FastifyInstance) {
 
   app.put<{ Params: IdParams; Body: { role: Role } }>(
     '/api/users/:id/role',
-    { config: admin, schema: { params: idParams, body: roleBody } },
+    { config: userAdmin, schema: { params: idParams, body: roleBody } },
     async (request, reply) => {
       const id = Number(request.params.id);
       if (id === request.user!.id) return reply.code(400).send({ error: "You can't change your own role" });
@@ -539,7 +542,7 @@ export async function accountRoutes(app: FastifyInstance) {
     },
   );
 
-  app.delete<{ Params: IdParams }>('/api/users/:id', { config: admin, schema: { params: idParams } }, async (request, reply) => {
+  app.delete<{ Params: IdParams }>('/api/users/:id', { config: userAdmin, schema: { params: idParams } }, async (request, reply) => {
     const id = Number(request.params.id);
     if (id === request.user!.id) return reply.code(400).send({ error: "You can't delete your own account" });
     const target = getUser(id);
@@ -551,7 +554,7 @@ export async function accountRoutes(app: FastifyInstance) {
 
   app.post<{ Params: IdParams; Body: { send?: boolean; locale?: MailLocale } | undefined }>(
     '/api/users/:id/reset-link',
-    { config: admin, preValidation: emptyBodyIsObject, schema: { params: idParams, body: resetLinkBody } },
+    { config: userAdmin, preValidation: emptyBodyIsObject, schema: { params: idParams, body: resetLinkBody } },
     async (request, reply): Promise<CreatedAccountLink | void> => {
       const id = Number(request.params.id);
       if (id === request.user!.id) return reply.code(400).send({ error: 'Change your own password in Settings instead' });
@@ -581,7 +584,7 @@ export async function accountRoutes(app: FastifyInstance) {
 
   app.post<{ Body: { role: Role; hours?: number; note?: string; email?: string; locale?: MailLocale } }>(
     '/api/account-links',
-    { config: admin, schema: { body: inviteBody } },
+    { config: userAdmin, schema: { body: inviteBody } },
     async (request, reply): Promise<CreatedAccountLink | void> => {
       const { role } = request.body;
       const hours = request.body.hours ?? ACCOUNT_LINK.defaultInviteHours;
@@ -617,7 +620,7 @@ export async function accountRoutes(app: FastifyInstance) {
   app.post<{ Body: { locale?: MailLocale } | undefined }>(
     '/api/mail/test',
     {
-      config: { ...admin, rateLimit: { max: 5, timeWindow: '1 minute' } },
+      config: { ...userAdmin, rateLimit: { max: 5, timeWindow: '1 minute' } },
       preValidation: emptyBodyIsObject,
       schema: { body: mailTestBody },
     },
@@ -633,7 +636,7 @@ export async function accountRoutes(app: FastifyInstance) {
 
   app.delete<{ Params: { id: string } }>(
     '/api/account-links/:id',
-    { config: admin, schema: { params: linkParams } },
+    { config: userAdmin, schema: { params: linkParams } },
     async (request, reply) => {
       const link = revokeAccountLink(request.params.id);
       if (!link) return reply.code(404).send({ error: 'Link not found' });

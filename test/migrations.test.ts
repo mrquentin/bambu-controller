@@ -248,6 +248,31 @@ test('version 2: existing users become admins, account links are constrained', (
   assert.equal(db.prepare('SELECT 1 FROM account_links WHERE token_hash = ?').get('b'), undefined);
 });
 
+test('version 4: API tokens are constrained and go with their owner', () => {
+  const { db } = tempDb();
+  migrate(db, {}, migrations.filter((m) => m.version <= 3));
+  db.prepare(`INSERT INTO users (id, username, password_hash, role, created_at) VALUES (1, 'admin', 'hash', 'admin', 100)`).run();
+  db.prepare(`INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ('tok', 1, 999)`).run();
+  assert.equal(migrate(db, {}, migrations.filter((m) => m.version <= 4)), 4);
+
+  // Existing rows are untouched.
+  assert.equal((db.prepare('SELECT COUNT(*) AS n FROM sessions').get() as { n: number }).n, 1);
+
+  const insert = db.prepare(
+    'INSERT INTO api_tokens (user_id, name, token_hash, hint, role, created_at, expires_at) VALUES (1, ?, ?, ?, ?, 0, ?)',
+  );
+  insert.run('ha', 'h1', 'bc_abcd', 'viewer', null);
+  insert.run('script', 'h2', 'bc_efgh', 'admin', 1000);
+  assert.throws(() => insert.run('bad', 'h3', 'bc_x', 'root', null), /CHECK constraint/);
+  assert.throws(() => insert.run('dup', 'h1', 'bc_x', 'viewer', null), /UNIQUE constraint/);
+  assert.throws(
+    () => db.prepare(`INSERT INTO api_tokens (user_id, name, token_hash, hint, role, created_at) VALUES (9, 'x', 'h4', 'h', 'viewer', 0)`).run(),
+    /FOREIGN KEY constraint/,
+  );
+  db.prepare('DELETE FROM users WHERE id = 1').run();
+  assert.equal((db.prepare('SELECT COUNT(*) AS n FROM api_tokens').get() as { n: number }).n, 0);
+});
+
 test('a database newer than the code is refused', () => {
   const { db } = tempDb();
   migrate(db);
