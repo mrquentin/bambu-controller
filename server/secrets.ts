@@ -19,8 +19,12 @@ function loadKey(): Buffer {
     return crypto.createHash('sha256').update(config.appSecret).digest();
   }
   const keyFile = path.join(config.dataDir, 'secret.key');
-  if (!fs.existsSync(keyFile)) {
+  // Create the key only if it does not exist yet ('wx' fails atomically
+  // otherwise), instead of checking first: no race between check and write.
+  try {
     fs.writeFileSync(keyFile, crypto.randomBytes(32).toString('base64'), { mode: 0o600, flag: 'wx' });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err;
   }
   const key = Buffer.from(fs.readFileSync(keyFile, 'utf8').trim(), 'base64');
   if (key.length !== 32) throw new Error(`${keyFile} is corrupt (expected 32 bytes, base64)`);

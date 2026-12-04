@@ -138,6 +138,9 @@ type PrinterSettings = PrinterInfo & PrinterEndpoint;
 
 type Json = Record<string, any>;
 
+/** Keys that would reach Object.prototype when assigned or merged into (JSON.parse keeps `__proto__` as an own key). */
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 function isPlainObject(v: unknown): v is Json {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
@@ -149,6 +152,9 @@ function isPlainObject(v: unknown): v is Json {
  */
 export function mergeState(target: Json, patch: Json) {
   for (const [key, value] of Object.entries(patch)) {
+    // Reports come from the network; a printer (or an impostor, when TLS
+    // verification is off) must not be able to pollute prototypes.
+    if (UNSAFE_KEYS.has(key)) continue;
     if (isPlainObject(value) && isPlainObject(target[key])) {
       mergeState(target[key], value);
     } else if (key === 'ams' && Array.isArray(value) && Array.isArray(target[key])) {
