@@ -31,7 +31,7 @@ export async function backupRoutes(app: FastifyInstance) {
       const problem = passphraseProblem(request.body.passphrase);
       if (problem) return reply.code(400).send({ error: problem });
       const backup = await createBackup(request.body.passphrase, { compress: request.body.compress });
-      audit(request, { action: 'backup.export', detail: { ...backup.counts } });
+      await audit(request, { action: 'backup.export', detail: { ...backup.counts } });
       return reply
         .header('Content-Type', 'application/json; charset=utf-8')
         .header('Content-Disposition', `attachment; filename="${backupFileName(backup.createdAt)}"`)
@@ -72,12 +72,12 @@ export async function backupRoutes(app: FastifyInstance) {
     try {
       opened = await openBackup(file, passphrase);
     } catch (err) {
-      if (err instanceof BackupError) audit(request, { action: 'backup.import', outcome: 'failure', detail: { reason: err.reason } });
+      if (err instanceof BackupError) await audit(request, { action: 'backup.import', outcome: 'failure', detail: { reason: err.reason } });
       throw err;
     }
-    const safetyBackup = restoreBackup(opened);
+    const safetyBackup = await restoreBackup(opened);
     reply.clearCookie(SESSION_COOKIE, { path: '/' });
-    audit(request, {
+    await audit(request, {
       action: 'backup.import',
       detail: { ...opened.counts, createdAt: opened.createdAt, schemaVersion: opened.schemaVersion, safetyBackup },
     });

@@ -70,14 +70,12 @@ const GCODE_STATES = ['IDLE', 'PREPARE', 'RUNNING', 'PAUSE', 'FINISH', 'FAILED',
 const COUNTED: JobStatus[] = ['finished', 'failed', 'interrupted'];
 
 /** Ended jobs and printing time per configured printer, from the print history. */
-function historyFamilies(printers: PrinterTelemetry[]): Family[] {
-  const rows = db
-    .prepare(
-      `SELECT printer_id, status, COUNT(*) AS n,
-         SUM(CASE WHEN ended_at IS NOT NULL THEN MAX(0, ended_at - started_at - paused_ms) ELSE 0 END) AS ms
-       FROM print_jobs WHERE printer_id IS NOT NULL GROUP BY printer_id, status`,
-    )
-    .all() as { printer_id: number; status: JobStatus; n: number; ms: number }[];
+async function historyFamilies(printers: PrinterTelemetry[]): Promise<Family[]> {
+  const rows = await db.all<{ printer_id: number; status: JobStatus; n: number; ms: number }>(
+    `SELECT printer_id, status, COUNT(*) AS n,
+       SUM(CASE WHEN ended_at IS NOT NULL AND ended_at - started_at - paused_ms > 0 THEN ended_at - started_at - paused_ms ELSE 0 END) AS ms
+     FROM print_jobs WHERE printer_id IS NOT NULL GROUP BY printer_id, status`,
+  );
   const jobs: Sample[] = [];
   const seconds: Sample[] = [];
   for (const p of printers) {
@@ -99,7 +97,7 @@ function historyFamilies(printers: PrinterTelemetry[]): Family[] {
   ];
 }
 
-export function metricsText(now = Date.now()): string {
+export async function metricsText(now = Date.now()): Promise<string> {
   const printers = manager.all().map((m) => telemetry(m.connection, now));
   const fanSamples: Sample[] = [];
   const nozzle: Sample[] = [];
@@ -154,7 +152,7 @@ export function metricsText(now = Date.now()): string {
     perPrinter(printers, 'bambu_printer_hms_alerts', 'Active HMS (health) alerts.', (p) => p.hmsCount),
     perPrinter(printers, 'bambu_printer_print_error', 'The printer reports a print error (1) or not (0).', (p) => p.printError !== 0),
     perPrinter(printers, 'bambu_printer_wifi_signal_dbm', 'Wi-Fi signal strength.', (p) => p.wifiSignalDbm),
-    ...historyFamilies(printers),
+    ...(await historyFamilies(printers)),
   ];
   return render(families);
 }

@@ -108,7 +108,7 @@ describe('API tokens', () => {
     const list = (await call('operator', 'GET', '/api/tokens')).json() as ApiTokenInfo[];
     assert.deepEqual(list.map((t) => t.id), [created.info.id]);
     assert.ok(!JSON.stringify(list).includes(created.token));
-    const stored = db.prepare('SELECT * FROM api_tokens WHERE id = ?').get(created.info.id) as Record<string, unknown>;
+    const stored = (await db.get('SELECT * FROM api_tokens WHERE id = ?', created.info.id)) as Record<string, unknown>;
     assert.ok(!JSON.stringify(stored).includes(created.token.slice(3)));
     assert.match(String(stored.token_hash), /^[a-f0-9]{64}$/);
 
@@ -217,7 +217,7 @@ describe('API tokens', () => {
   it('expire', async () => {
     const { token, info } = await createToken('viewer', { name: 'short', days: 7 });
     assert.equal((await bearer(token, 'GET', '/api/printers')).statusCode, 200);
-    db.prepare('UPDATE api_tokens SET expires_at = ? WHERE id = ?').run(Date.now() - 1, info.id);
+    await db.run('UPDATE api_tokens SET expires_at = ? WHERE id = ?', Date.now() - 1, info.id);
     const res = await bearer(token, 'GET', '/api/printers');
     assert.equal(res.statusCode, 401);
     assert.equal(res.json().error, 'Invalid or expired API token');

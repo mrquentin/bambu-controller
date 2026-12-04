@@ -24,8 +24,7 @@ export interface ManagedPrinter {
 export type PrinterInput = Omit<PrinterRow, 'id' | 'created_at'>;
 
 /** Rows are stored with the access code encrypted; in memory it is decrypted. */
-function loadRow(id: number | bigint): PrinterRow {
-  const row = db.prepare('SELECT * FROM printers WHERE id = ?').get(id) as unknown as PrinterRow;
+function decrypted(row: PrinterRow): PrinterRow {
   return { ...row, access_code: decrypt(row.access_code) };
 }
 
@@ -45,23 +44,24 @@ export interface PrinterManagerEvents {
 class PrinterManager extends EventEmitter<PrinterManagerEvents> {
   private printers = new Map<number, ManagedPrinter>();
 
-  init() {
+  async init() {
     // One-time migration: encrypt access codes stored in plain text by earlier versions.
-    const plain = db.prepare('SELECT id, access_code FROM printers').all() as { id: number; access_code: string }[];
+    const plain = await db.all<{ id: number; access_code: string }>('SELECT id, access_code FROM printers');
     for (const r of plain.filter((r) => !isEncrypted(r.access_code))) {
-      db.prepare('UPDATE printers SET access_code = ? WHERE id = ?').run(encrypt(r.access_code), r.id);
+      await db.run('UPDATE printers SET access_code = ? WHERE id = ?', encrypt(r.access_code), r.id);
     }
-    history.closeOrphans();
-    const ids = db.prepare('SELECT id FROM printers ORDER BY name').all() as { id: number }[];
-    for (const { id } of ids) this.add(loadRow(id));
+    await history.closeOrphans();
+    const rows = await db.all<PrinterRow>('SELECT * FROM printers ORDER BY name');
+    for (const row of rows) await this.add(decrypted(row));
   }
 
-  private add(row: PrinterRow) {
+  private async add(row: PrinterRow) {
     const connection = new PrinterConnection(row);
     const camera = new CameraHub(() => ({ ...connection.row, kind: cameraKindFor(connection.row.model, connection.row.camera) }));
     const ftps = new PrinterFtps(() => connection.row);
     this.printers.set(row.id, { connection, camera, ftps, jobObjects: new JobObjectsCache(ftps) });
-    history.watch(connection);
+    // Its open job is loaded before the first report can arrive.
+    await history.watch(connection);
     connection.on('event', (event) => void notifyPrinterEvent(connection.row, event));
     connection.start();
     this.emit('added', this.printers.get(row.id)!);
@@ -75,48 +75,57 @@ class PrinterManager extends EventEmitter<PrinterManagerEvents> {
     return [...this.printers.values()].sort((a, b) => a.connection.row.name.localeCompare(b.connection.row.name));
   }
 
-  create(input: PrinterInput): PrinterRow {
-    const result = db
-      .prepare(
-        'INSERT INTO printers (name, model, serial, ip, access_code, camera, tls_verify, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-      )
-      .run(
-        input.name,
-        input.model,
-        input.serial,
-        input.ip,
-        encrypt(input.access_code),
-        input.camera,
-        input.tls_verify,
-        Date.now(),
-      );
-    const row = loadRow(result.lastInsertRowid);
-    this.add(row);
+  async create(input: PrinterInput): Promise<PrinterRow> {
+    const stored = await db.get<PrinterRow>(
+      'INSERT INTO printers (name, model, serial, ip, access_code, camera, tls_verify, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING *',
+      input.name,
+      input.model,
+      input.serial,
+      input.ip,
+      encrypt(input.access_code),
+      input.camera,
+      input.tls_verify,
+      Date.now(),
+    );
+    const row = decrypted(stored!);
+    await this.add(row);
     return row;
   }
 
-  update(managed: ManagedPrinter, input: PrinterInput) {
+  async update(managed: ManagedPrinter, input: PrinterInput) {
     const id = managed.connection.row.id;
     const previous = managed.connection.row;
-    db.prepare(
-      'UPDATE printers SET name = ?, model = ?, serial = ?, ip = ?, access_code = ?, camera = ?, tls_verify = ? WHERE id = ?',
-    ).run(input.name, input.model, input.serial, input.ip, encrypt(input.access_code), input.camera, input.tls_verify, id);
-    managed.connection.update(loadRow(id));
+    const stored = await db.get<PrinterRow>(
+      'UPDATE printers SET name = ?, model = ?, serial = ?, ip = ?, access_code = ?, camera = ?, tls_verify = ? WHERE id = ? RETURNING *',
+      input.name,
+      input.model,
+      input.serial,
+      input.ip,
+      encrypt(input.access_code),
+      input.camera,
+      input.tls_verify,
+      id,
+    );
+    if (!stored) return;
+    managed.connection.update(decrypted(stored));
     managed.camera.restart();
     this.emit('updated', managed, previous);
   }
 
-  remove(managed: ManagedPrinter) {
+  async remove(managed: ManagedPrinter) {
     const id = managed.connection.row.id;
-    this.close(managed, { removed: true });
     this.printers.delete(id);
-    db.prepare('DELETE FROM printers WHERE id = ?').run(id);
+    // The open job is closed (as interrupted) before the row goes and detaches it.
+    await this.close(managed, { removed: true });
+    await db.run('DELETE FROM printers WHERE id = ?', id);
     this.emit('removed', managed.connection.row);
   }
 
-  shutdown() {
-    for (const managed of this.printers.values()) this.close(managed);
+  /** Disconnects every printer; resolves once their open jobs' progress is written. */
+  async shutdown() {
+    const all = [...this.printers.values()];
     this.printers.clear();
+    await Promise.all(all.map((managed) => this.close(managed)));
   }
 
   /**
@@ -124,17 +133,19 @@ class PrinterManager extends EventEmitter<PrinterManagerEvents> {
    * underneath (backup restore). Call `shutdown` before replacing it, so open
    * jobs flush their progress to the old rows, not to the restored ones.
    */
-  reload() {
-    this.shutdown();
-    this.init();
+  async reload() {
+    await this.shutdown();
+    await this.init();
     this.emit('reloaded');
   }
 
-  private close({ connection, camera }: ManagedPrinter, options: { removed?: boolean } = {}) {
-    history.unwatch(connection.row.id, options);
+  private async close({ connection, camera }: ManagedPrinter, options: { removed?: boolean } = {}) {
+    // Stops listening at once (before stop() reports the disconnection); the writes follow.
+    const flushed = history.unwatch(connection.row.id, options);
     connection.stop();
     connection.removeAllListeners('event');
     camera.close();
+    await flushed;
   }
 }
 

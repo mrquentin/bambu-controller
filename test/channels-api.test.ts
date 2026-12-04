@@ -77,10 +77,10 @@ after(async () => {
   await app.close();
 });
 
-beforeEach(() => {
+beforeEach(async () => {
   sent = [];
   answer = () => new Response(null, { status: 200 });
-  db.exec('DELETE FROM notification_channels');
+  await db.exec('DELETE FROM notification_channels');
 });
 
 describe('notification channels API', () => {
@@ -98,7 +98,7 @@ describe('notification channels API', () => {
     const listed = (await call('admin', 'GET', '/api/notification-channels')).json() as NotificationChannel[];
     assert.equal(listed.length, 1);
     assert.ok(!JSON.stringify(listed).includes('tk_secret'));
-    const stored = db.prepare('SELECT settings FROM notification_channels').get() as { settings: string };
+    const stored = (await db.get('SELECT settings FROM notification_channels')) as { settings: string };
     assert.ok(!stored.settings.includes('tk_secret'));
     assert.ok(!stored.settings.includes('ntfy.example'));
   });

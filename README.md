@@ -25,6 +25,7 @@ no cloud, no account, just your printers.
   and notification channels for everyone: ntfy, Gotify, Discord, Telegram or a generic webhook
 - 🏠 MQTT bridge with Home Assistant discovery: every printer shows up as a device with its sensors
 - 📈 Prometheus metrics at `/metrics`: temperatures, progress, connection state, job counts
+- 🗄 SQLite out of the box, or your own PostgreSQL server (`DATABASE_URL`)
 - 🔑 Versioned REST API (`/api/v1`) with personal API tokens for scripts and Home Assistant;
   see [docs/API.md](docs/API.md)
 - 🌐 English and French interface, following the browser language (can be changed in Settings)
@@ -306,6 +307,44 @@ Series carry `printer` (name) and `serial` labels: `bambu_printer_connected`,
 `bambu_printer_last_report_timestamp_seconds`, and from the print history the counters
 `bambu_jobs_total{status}` (finished, failed, interrupted) and `bambu_print_time_seconds_total`.
 
+### Database: SQLite or PostgreSQL
+
+By default everything is stored in one SQLite file, `data/bambu-controller.db`: nothing to set
+up. To keep the data in your own **PostgreSQL** server instead (one you already back up and
+monitor), set `DATABASE_URL`:
+
+```env
+DATABASE_URL=postgres://bambu@db.lan:5432/bambu?sslmode=verify-full
+DATABASE_PASSWORD_FILE=/run/secrets/bambu_db_password
+```
+
+- PostgreSQL 13 or newer. Give the app its own **empty** database and a user that owns it
+  (`CREATE DATABASE bambu OWNER bambu;`): the app creates its tables on first start and
+  upgrades them on later releases, like it does with SQLite.
+- The password goes in `DATABASE_PASSWORD` or `DATABASE_PASSWORD_FILE`, never in the URL.
+  `sslmode` is `disable` (default), `require`, `verify-ca` or `verify-full`, as in `psql`;
+  `DATABASE_CA_FILE` adds a private CA (and implies `verify-full`).
+- If the server isn't up yet when the app starts (containers starting together), the app
+  retries for a minute. A wrong password or database name stops it at once.
+- `DATA_DIR` is still used, for `secret.key` (when `APP_SECRET` isn't set) and the push key
+  (`vapid.key`): keep it on a volume.
+- Run one instance of the app per database: printers are connected by the instance itself.
+- The automatic safety copies (`.bak-v*` before a migration, `.bak-restore` before a restore)
+  are SQLite files: with PostgreSQL, back it up yourself (`pg_dump`) before upgrading.
+
+**Moving an existing install** from SQLite to PostgreSQL: stop the app, then with the same
+environment (`DATA_DIR`, `APP_SECRET`, plus the new `DATABASE_*` variables) run
+
+```bash
+docker run --rm --env-file .env -v ./data:/data ghcr.io/mrquentin/bambu-controller \
+  node server/copy-database.ts            # or: npm run db:copy
+```
+
+It brings both databases to the current schema, refuses a target that already has data,
+and copies everything (users, sessions, printers, history, settings, the security log…) in
+one transaction. Start the app with `DATABASE_URL` set; the SQLite file is left untouched.
+`--to sqlite` copies the other way.
+
 ### Backup and restore
 
 Settings → **Backup** (admins) downloads one file with the printers (access codes included),
@@ -326,7 +365,7 @@ SMTP, …).
 - Everyone is signed out, including you. Sign in with an account from the backup.
 - Before restoring, the current database is copied to `data/bambu-controller.db.bak-restore`
   (only the latest copy is kept). To undo a restore, stop the app and put that file back as
-  `bambu-controller.db`.
+  `bambu-controller.db`. With PostgreSQL there is no such copy: take a `pg_dump` first.
 - Export and restore are recorded in the security log. The log itself stays with the server.
 
 **Moving to a new host:** download a backup, start the app on the new host, create the
@@ -337,8 +376,8 @@ first account (any name, it is replaced), then restore the backup there.
 1. Settings → Backup → download a backup.
 2. Stop the app and set the new `APP_SECRET` (or `APP_SECRET_FILE`).
 3. Move the old database out of the way: rename `data/bambu-controller.db` (and its `-wal` /
-   `-shm` files, if any) and delete `data/vapid.key`. Access codes in the old database can't
-   be read with the new secret.
+   `-shm` files, if any), or point `DATABASE_URL` at a new empty PostgreSQL database, and
+   delete `data/vapid.key`. Access codes in the old database can't be read with the new secret.
 4. Start the app, create the first account, then restore the backup and sign in again.
 5. Once everything works, delete the old database files and the backup file (or keep the
    backup somewhere safe).
@@ -360,7 +399,9 @@ gh attestation verify oci://ghcr.io/mrquentin/bambu-controller:latest --repo mrq
 
 The compose file uses host networking so SSDP discovery can see the printers, and runs the
 container hardened (read-only root filesystem, no capabilities, non-root user). Data (SQLite DB)
-lives in `./data`; keep `.env` (the encryption key) outside of your backups of `./data`.
+lives in `./data`; keep `.env` (the encryption key) outside of your backups of `./data`. To use
+PostgreSQL instead, see [Database](#database-sqlite-or-postgresql) (the compose file has a
+commented example).
 
 ### Unraid
 
@@ -411,7 +452,11 @@ GitHub Release, then builds, scans, pushes and attests the image. Repository pol
 | Variable | Default | |
 |---|---|---|
 | `PORT` / `HOST` | `8080` / `0.0.0.0` | listen address |
-| `DATA_DIR` | `./data` | SQLite database location |
+| `DATA_DIR` | `./data` | data directory: the SQLite database, `secret.key`, the push key |
+| `DATABASE_URL` | — | PostgreSQL database (`postgres://user@host:5432/db?sslmode=…`) instead of SQLite; see [Database](#database-sqlite-or-postgresql) |
+| `DATABASE_PASSWORD` | — | its password; `DATABASE_PASSWORD_FILE` reads it from a file |
+| `DATABASE_CA_FILE` | — | CA certificate (PEM) of the PostgreSQL server; implies `sslmode=verify-full` |
+| `DATABASE_POOL_SIZE` | `10` | PostgreSQL connections at most |
 | `APP_SECRET` | *(generated `data/secret.key`)* | key for encrypting printer access codes at rest (16+ chars) |
 | `APP_SECRET_FILE` | — | path to a file holding `APP_SECRET` instead (Docker secrets, Infisical agent…); mutually exclusive with `APP_SECRET` |
 | `TLS_CERT_FILE` / `TLS_KEY_FILE` | — | serve HTTPS directly (enables secure cookies + HSTS) |

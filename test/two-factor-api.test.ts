@@ -47,7 +47,7 @@ async function enroll(username: string): Promise<string[]> {
 }
 
 /** Let the next accepted code be a fresh step: forget which step was used last. */
-const forgetLastStep = (username: string) => db.prepare('UPDATE users SET totp_last_step = NULL WHERE username = ?').run(username);
+const forgetLastStep = async (username: string) => (await db.run('UPDATE users SET totp_last_step = NULL WHERE username = ?', username));
 
 const auditActions = async () => ((await call('admin', 'GET', '/api/audit')).json() as AuditRecord[]);
 
@@ -86,7 +86,7 @@ describe('enrollment', () => {
     secrets.alice = body.secret;
 
     // The key is stored encrypted, never in clear.
-    const stored = db.prepare('SELECT totp_pending_secret, totp_secret FROM users WHERE username = ?').get('alice') as Record<string, string | null>;
+    const stored = (await db.get('SELECT totp_pending_secret, totp_secret FROM users WHERE username = ?', 'alice')) as Record<string, string | null>;
     assert.ok(stored.totp_pending_secret!.startsWith('enc:v1:'));
     assert.ok(!stored.totp_pending_secret!.includes(body.secret));
     assert.equal(stored.totp_secret, null);
@@ -104,7 +104,7 @@ describe('enrollment', () => {
     assert.equal(status2.recoveryCodesLeft, 10);
 
     // Recovery codes are stored as keyed hashes only.
-    const hashes = db.prepare('SELECT code_hash FROM recovery_codes r JOIN users u ON u.id = r.user_id WHERE u.username = ?').all('alice') as { code_hash: string }[];
+    const hashes = (await db.all('SELECT code_hash FROM recovery_codes r JOIN users u ON u.id = r.user_id WHERE u.username = ?', 'alice')) as { code_hash: string }[];
     assert.equal(hashes.length, 10);
     for (const { code_hash } of hashes) assert.ok(!recoveryCodes.some((c) => code_hash.includes(c.replace(/-/g, ''))));
 
@@ -134,7 +134,7 @@ describe('signing in', () => {
     assert.ok(body.expiresAt > Date.now());
     assert.equal(first.headers['set-cookie'], undefined, 'no session before the code');
 
-    forgetLastStep('alice');
+    await forgetLastStep('alice');
     const second = await call(null, 'POST', '/api/auth/login/2fa', { challenge: body.challenge, code: codeFor('alice') }, ip);
     assert.equal(second.statusCode, 200, second.body);
     cookies.alice = cookieOf(second);
@@ -147,7 +147,7 @@ describe('signing in', () => {
 
   it('refuses a code already used (same time step), then accepts the next step', async () => {
     const ip = nextIp();
-    forgetLastStep('alice');
+    await forgetLastStep('alice');
     const code = codeFor('alice');
     const a = (await login('alice', ip)).json();
     assert.equal((await call(null, 'POST', '/api/auth/login/2fa', { challenge: a.challenge, code }, ip)).statusCode, 200);
@@ -191,7 +191,7 @@ describe('signing in', () => {
     const last = await call(null, 'POST', '/api/auth/login/2fa', { challenge, code: '99999x' }, ip);
     assert.equal(last.statusCode, 401);
     assert.match(last.json().error, /password again/);
-    forgetLastStep('carol');
+    await forgetLastStep('carol');
     const late = await call(null, 'POST', '/api/auth/login/2fa', { challenge, code: codeFor('carol') }, ip);
     assert.equal(late.statusCode, 401);
     // Wrong codes counted towards the account lockout as well.
@@ -213,7 +213,7 @@ describe('signing in', () => {
 
 describe('managing 2FA', () => {
   it('replaces recovery codes with the password and a code', async () => {
-    forgetLastStep('alice');
+    await forgetLastStep('alice');
     const bad = await call('alice', 'POST', '/api/auth/2fa/recovery-codes', { password: PASSWORD, code: '000000' === codeFor('alice') ? '111111' : '000000' });
     assert.equal(bad.statusCode, 400);
     const res = await call('alice', 'POST', '/api/auth/2fa/recovery-codes', { password: PASSWORD, code: codeFor('alice') });
@@ -222,7 +222,7 @@ describe('managing 2FA', () => {
   });
 
   it('turning it off needs the password and a code', async () => {
-    forgetLastStep('alice');
+    await forgetLastStep('alice');
     const noPassword = await call('alice', 'POST', '/api/auth/2fa/disable', { password: 'wrong', code: codeFor('alice') });
     assert.equal(noPassword.statusCode, 400);
     assert.equal(noPassword.json().error, 'Current password is incorrect');
@@ -253,7 +253,7 @@ describe('managing 2FA', () => {
     assert.equal(res.statusCode, 200, res.body);
     assert.equal((await call('admin', 'DELETE', `/api/users/${bob.id}/2fa`)).statusCode, 409);
     assert.equal((await login('bob', nextIp())).json().ok, true);
-    const n = db.prepare('SELECT COUNT(*) AS n FROM recovery_codes WHERE user_id = ?').get(bob.id) as { n: number };
+    const n = (await db.get('SELECT COUNT(*) AS n FROM recovery_codes WHERE user_id = ?', bob.id)) as { n: number };
     assert.equal(n.n, 0);
 
     const entry = (await auditActions()).find((a) => a.action === 'user.2fa_reset')!;
@@ -282,7 +282,7 @@ describe('API tokens', () => {
     ] as const) {
       assert.equal((await bearer('POST', url, payload)).statusCode, 403, url);
     }
-    const bob = db.prepare("SELECT id FROM users WHERE username != 'admin' LIMIT 1").get() as { id: number };
+    const bob = (await db.get("SELECT id FROM users WHERE username != 'admin' LIMIT 1")) as { id: number };
     assert.equal((await bearer('DELETE', `/api/v1/users/${bob.id}/2fa`)).statusCode, 403);
   });
 });

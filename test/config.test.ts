@@ -284,3 +284,38 @@ describe('MQTT bridge settings', () => {
     assert.throws(() => loadConfig({ MQTT_URL: 'mqtt://broker.lan', MQTT_HA_DISCOVERY: 'yes' }), /Invalid MQTT_HA_DISCOVERY/);
   });
 });
+
+describe('database settings', () => {
+  it('uses SQLite without DATABASE_URL, and refuses its companions alone', () => {
+    assert.equal(loadConfig({}).database, null);
+    assert.equal(loadConfig({ DATABASE_URL: '', DATABASE_POOL_SIZE: '10', DATABASE_CA_FILE: '' }).database, null);
+    assert.throws(() => loadConfig({ DATABASE_PASSWORD: 'x' }), /DATABASE_PASSWORD needs DATABASE_URL/);
+    assert.throws(() => loadConfig({ DATABASE_POOL_SIZE: '4' }), /DATABASE_POOL_SIZE needs DATABASE_URL/);
+  });
+
+  it('reads the PostgreSQL server, with the password from a file', () => {
+    const file = secretFile('pg-secret\n');
+    const c = loadConfig({ DATABASE_URL: 'postgresql://bambu@db.lan/printers', DATABASE_PASSWORD_FILE: file }).database;
+    assert.deepEqual(c, { host: 'db.lan', port: 5432, database: 'printers', user: 'bambu', password: 'pg-secret', ssl: null, poolSize: 10 });
+  });
+
+  it('maps sslmode like libpq, and a CA file implies verify-full', () => {
+    const ssl = (env: Record<string, string>) => loadConfig({ DATABASE_URL: 'postgres://u@h:6543/d', ...env }).database.ssl;
+    assert.equal(ssl({}), null);
+    assert.deepEqual(ssl({ DATABASE_URL: 'postgres://u@h/d?sslmode=require' }), { verify: false, checkHostname: false, caFile: null });
+    assert.deepEqual(ssl({ DATABASE_URL: 'postgres://u@h/d?sslmode=verify-ca' }), { verify: true, checkHostname: false, caFile: null });
+    assert.deepEqual(ssl({ DATABASE_CA_FILE: '/ca.pem' }), { verify: true, checkHostname: true, caFile: '/ca.pem' });
+    assert.equal(loadConfig({ DATABASE_URL: 'postgres://u@[::1]:6543/d' }).database.host, '::1');
+  });
+
+  it('rejects bad values with a clear message', () => {
+    assert.throws(() => loadConfig({ DATABASE_URL: 'mysql://u@h/d' }), /only PostgreSQL is supported/);
+    assert.throws(() => loadConfig({ DATABASE_URL: 'postgres://u:pw@h/d' }), /must not contain the password/);
+    assert.throws(() => loadConfig({ DATABASE_URL: 'postgres://h/d' }), /a user, host and database are needed/);
+    assert.throws(() => loadConfig({ DATABASE_URL: 'postgres://u@h/' }), /a user, host and database are needed/);
+    assert.throws(() => loadConfig({ DATABASE_URL: 'postgres://u@h/d?application_name=x' }), /unsupported parameter "application_name"/);
+    assert.throws(() => loadConfig({ DATABASE_URL: 'postgres://u@h/d?sslmode=prefer' }), /sslmode="prefer"/);
+    assert.throws(() => loadConfig({ DATABASE_URL: 'postgres://u@h/d?sslmode=require', DATABASE_CA_FILE: '/ca.pem' }), /DATABASE_CA_FILE needs sslmode=verify-full/);
+    assert.throws(() => loadConfig({ DATABASE_URL: 'postgres://u@h/d', DATABASE_POOL_SIZE: '0' }), /Invalid DATABASE_POOL_SIZE/);
+  });
+});

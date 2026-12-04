@@ -131,8 +131,8 @@ describe('roles', () => {
 describe('setRole', () => {
   it('refuses to demote the last admin', async () => {
     const id = await userId('admin');
-    assert.equal(setRole(id, 'viewer'), false);
-    assert.equal(setRole(id, 'admin'), true);
+    assert.equal(await setRole(id, 'viewer'), false);
+    assert.equal(await setRole(id, 'admin'), true);
   });
 });
 

@@ -10,7 +10,8 @@ import type {
 } from '../shared/api.ts';
 import { ACCOUNT } from '../shared/forms.ts';
 import { config } from './config.ts';
-import { db } from './db.ts';
+import type { Queryable } from './database/types.ts';
+import { db, isUniqueViolation } from './db.ts';
 import { HttpError } from './http-error.ts';
 
 /**
@@ -246,29 +247,31 @@ interface ChallengeRow {
   login_challenge: string | null;
 }
 
-function newChallenge(purpose: ChallengePurpose, rp: RelyingParty, userId: number | null, loginChallenge: string | null = null) {
+async function newChallenge(purpose: ChallengePurpose, rp: RelyingParty, userId: number | null, loginChallenge: string | null = null) {
   const challenge = crypto.randomBytes(32).toString('base64url');
   const now = Date.now();
-  db.prepare(
+  await db.run(
     'INSERT INTO webauthn_challenges (challenge, purpose, user_id, rp_id, origin, login_challenge, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-  ).run(challenge, purpose, userId, rp.id, rp.origin, loginChallenge, now, now + WEBAUTHN_TIMEOUT_MS);
+    challenge, purpose, userId, rp.id, rp.origin, loginChallenge, now, now + WEBAUTHN_TIMEOUT_MS,
+  );
   return challenge;
 }
 
 /** Use up a challenge: true for exactly one caller. */
-function takeChallenge(challenge: string, purpose: ChallengePurpose): ChallengeRow | null {
+async function takeChallenge(challenge: string, purpose: ChallengePurpose): Promise<ChallengeRow | null> {
   if (typeof challenge !== 'string' || challenge.length > 100) return null;
   return (
-    (db
-      .prepare(
-        'DELETE FROM webauthn_challenges WHERE challenge = ? AND purpose = ? AND expires_at > ? RETURNING challenge, purpose, user_id, rp_id, origin, login_challenge',
-      )
-      .get(challenge, purpose, Date.now()) as ChallengeRow | undefined) ?? null
+    (await db.get<ChallengeRow>(
+      'DELETE FROM webauthn_challenges WHERE challenge = ? AND purpose = ? AND expires_at > ? RETURNING challenge, purpose, user_id, rp_id, origin, login_challenge',
+      challenge,
+      purpose,
+      Date.now(),
+    )) ?? null
   );
 }
 
-export function pruneWebauthnChallenges() {
-  db.prepare('DELETE FROM webauthn_challenges WHERE expires_at < ?').run(Date.now());
+export async function pruneWebauthnChallenges() {
+  await db.run('DELETE FROM webauthn_challenges WHERE expires_at < ?', Date.now());
 }
 
 /** A failed ceremony; `reason` goes to the security log, the message to the user. */
@@ -286,7 +289,7 @@ const b64u = (value: unknown, what: string, max = 64 * 1024): Buffer => {
 };
 
 /** Check clientDataJSON and use up its challenge. */
-function clientData(encoded: string, type: 'webauthn.create' | 'webauthn.get', purpose: ChallengePurpose) {
+async function clientData(encoded: string, type: 'webauthn.create' | 'webauthn.get', purpose: ChallengePurpose) {
   const raw = b64u(encoded, 'client data');
   let parsed: { type?: unknown; challenge?: unknown; origin?: unknown; crossOrigin?: unknown };
   try {
@@ -295,7 +298,7 @@ function clientData(encoded: string, type: 'webauthn.create' | 'webauthn.get', p
     throw new PasskeyError('malformed client data');
   }
   if (parsed.type !== type) throw new PasskeyError('wrong ceremony type');
-  const row = takeChallenge(String(parsed.challenge), purpose);
+  const row = await takeChallenge(String(parsed.challenge), purpose);
   if (!row) throw new PasskeyError('unknown or expired challenge', 'The passkey request expired, try again');
   if (parsed.origin !== row.origin) throw new PasskeyError(`origin ${String(parsed.origin).slice(0, 100)} instead of ${row.origin}`);
   if (parsed.crossOrigin === true) throw new PasskeyError('cross-origin request');
@@ -342,39 +345,38 @@ const descriptor = (p: PasskeyRow) => {
   return { type: 'public-key' as const, id: p.credential_id, ...(transports ? { transports } : {}) };
 };
 
-const userPasskeys = (userId: number) =>
-  db.prepare('SELECT * FROM passkeys WHERE user_id = ? ORDER BY created_at').all(userId) as unknown as PasskeyRow[];
+const userPasskeys = (userId: number) => db.all<PasskeyRow>('SELECT * FROM passkeys WHERE user_id = ? ORDER BY created_at', userId);
 
-export const listPasskeys = (userId: number): PasskeyInfo[] => userPasskeys(userId).map(info);
+export const listPasskeys = async (userId: number): Promise<PasskeyInfo[]> => (await userPasskeys(userId)).map(info);
 
-export const passkeyCount = (userId: number): number =>
-  (db.prepare('SELECT COUNT(*) AS n FROM passkeys WHERE user_id = ?').get(userId) as { n: number }).n;
+export const passkeyCount = async (userId: number, q: Queryable = db): Promise<number> =>
+  (await q.get<{ n: number }>('SELECT COUNT(*) AS n FROM passkeys WHERE user_id = ?', userId))!.n;
 
 /** Returns the removed passkey, or null when it isn't one of the user's. */
-export function deletePasskey(userId: number, id: number): PasskeyInfo | null {
-  const row = db.prepare('DELETE FROM passkeys WHERE id = ? AND user_id = ? RETURNING *').get(id, userId) as PasskeyRow | undefined;
+export async function deletePasskey(userId: number, id: number): Promise<PasskeyInfo | null> {
+  const row = await db.get<PasskeyRow>('DELETE FROM passkeys WHERE id = ? AND user_id = ? RETURNING *', id, userId);
   return row ? info(row) : null;
 }
 
-export function renamePasskey(userId: number, id: number, name: string): boolean {
-  return Number(db.prepare('UPDATE passkeys SET name = ? WHERE id = ? AND user_id = ?').run(name, id, userId).changes) > 0;
+export async function renamePasskey(userId: number, id: number, name: string): Promise<boolean> {
+  return (await db.run('UPDATE passkeys SET name = ? WHERE id = ? AND user_id = ?', name, id, userId)) > 0;
 }
 
 /** The user's WebAuthn user handle, created on first use. */
-function userHandle(userId: number): string {
-  db.prepare('UPDATE users SET webauthn_id = ? WHERE id = ? AND webauthn_id IS NULL').run(crypto.randomBytes(32).toString('base64url'), userId);
-  return (db.prepare('SELECT webauthn_id FROM users WHERE id = ?').get(userId) as { webauthn_id: string }).webauthn_id;
+async function userHandle(userId: number): Promise<string> {
+  await db.run('UPDATE users SET webauthn_id = ? WHERE id = ? AND webauthn_id IS NULL', crypto.randomBytes(32).toString('base64url'), userId);
+  return (await db.get<{ webauthn_id: string }>('SELECT webauthn_id FROM users WHERE id = ?', userId))!.webauthn_id;
 }
 
-export function registrationOptions(user: { id: number; username: string }, rp: RelyingParty): PasskeyCreationOptions {
+export async function registrationOptions(user: { id: number; username: string }, rp: RelyingParty): Promise<PasskeyCreationOptions> {
   return {
-    challenge: newChallenge('register', rp, user.id),
+    challenge: await newChallenge('register', rp, user.id),
     rp: { id: rp.id, name: RP_NAME },
-    user: { id: userHandle(user.id), name: user.username, displayName: user.username },
+    user: { id: await userHandle(user.id), name: user.username, displayName: user.username },
     pubKeyCredParams: ALGORITHMS.map((alg) => ({ type: 'public-key', alg })),
     timeout: WEBAUTHN_TIMEOUT_MS,
     attestation: 'none',
-    excludeCredentials: userPasskeys(user.id)
+    excludeCredentials: (await userPasskeys(user.id))
       .filter((p) => p.rp_id === rp.id)
       .map(descriptor),
     authenticatorSelection: { residentKey: 'required', requireResidentKey: true, userVerification: 'required' },
@@ -384,8 +386,8 @@ export function registrationOptions(user: { id: number; username: string }, rp: 
 const KNOWN_TRANSPORTS = new Set(['usb', 'nfc', 'ble', 'smart-card', 'hybrid', 'internal']);
 
 /** Check a new passkey against the registration challenge and store it. */
-export function verifyRegistration(userId: number, credential: PasskeyAttestation, name: string): PasskeyInfo {
-  const { row } = clientData(credential.response.clientDataJSON, 'webauthn.create', 'register');
+export async function verifyRegistration(userId: number, credential: PasskeyAttestation, name: string): Promise<PasskeyInfo> {
+  const { row } = await clientData(credential.response.clientDataJSON, 'webauthn.create', 'register');
   if (row.user_id !== userId) throw new PasskeyError('challenge of another user');
 
   let attestation: CborValue;
@@ -419,13 +421,10 @@ export function verifyRegistration(userId: number, credential: PasskeyAttestatio
   }
   const transports = (credential.response.transports ?? []).filter((t) => KNOWN_TRANSPORTS.has(t));
   try {
-    const result = db
-      .prepare(
-        `INSERT INTO passkeys (user_id, credential_id, public_key, algorithm, rp_id, sign_count, transports, backed_up, name, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
-      )
-      .get(
-        userId,
+    const result = await db.get<PasskeyRow>(
+      `INSERT INTO passkeys (user_id, credential_id, public_key, algorithm, rp_id, sign_count, transports, backed_up, name, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
+      userId,
         credentialId,
         publicKey.key.export({ type: 'spki', format: 'der' }).toString('base64'),
         publicKey.algorithm,
@@ -433,12 +432,12 @@ export function verifyRegistration(userId: number, credential: PasskeyAttestatio
         auth.signCount,
         transports.length ? JSON.stringify(transports) : null,
         auth.backedUp ? 1 : 0,
-        name.slice(0, ACCOUNT.passkeyName.maxLength),
-        Date.now(),
-      ) as unknown as PasskeyRow;
-    return info(result);
+      name.slice(0, ACCOUNT.passkeyName.maxLength),
+      Date.now(),
+    );
+    return info(result!);
   } catch (err) {
-    if (/UNIQUE/.test((err as Error).message)) throw new PasskeyError('already registered', 'This passkey is already registered');
+    if (isUniqueViolation(err)) throw new PasskeyError('already registered', 'This passkey is already registered');
     throw err;
   }
 }
@@ -447,17 +446,17 @@ export function verifyRegistration(userId: number, credential: PasskeyAttestatio
  * Options for using a passkey: any discoverable one (passwordless sign-in), or
  * one of the user's (second factor, confirming it's them).
  */
-export function assertionOptions(
+export async function assertionOptions(
   rp: RelyingParty,
   purpose: Exclude<ChallengePurpose, 'register'>,
   userId: number | null = null,
   loginChallenge: string | null = null,
-): PasskeyRequestOptions {
+): Promise<PasskeyRequestOptions> {
   return {
-    challenge: newChallenge(purpose, rp, userId, loginChallenge),
+    challenge: await newChallenge(purpose, rp, userId, loginChallenge),
     rpId: rp.id,
     timeout: WEBAUTHN_TIMEOUT_MS,
-    allowCredentials: userId === null ? [] : userPasskeys(userId).filter((p) => p.rp_id === rp.id).map(descriptor),
+    allowCredentials: userId === null ? [] : (await userPasskeys(userId)).filter((p) => p.rp_id === rp.id).map(descriptor),
     userVerification: 'required',
   };
 }
@@ -467,17 +466,17 @@ export function assertionOptions(
  * Returns the passkey's owner. Throws a PasskeyError otherwise; the challenge
  * is used up either way.
  */
-export function verifyAssertion(
+export async function verifyAssertion(
   credential: PasskeyAssertion,
   purpose: Exclude<ChallengePurpose, 'register'>,
   expect: { userId?: number; loginChallenge?: string } = {},
-): { userId: number; passkey: PasskeyInfo } {
-  const { row, hash } = clientData(credential.response.clientDataJSON, 'webauthn.get', purpose);
+): Promise<{ userId: number; passkey: PasskeyInfo }> {
+  const { row, hash } = await clientData(credential.response.clientDataJSON, 'webauthn.get', purpose);
   if (expect.userId !== undefined && row.user_id !== expect.userId) throw new PasskeyError('challenge of another user');
   if (expect.loginChallenge !== undefined && row.login_challenge !== expect.loginChallenge) throw new PasskeyError('challenge of another sign-in');
 
   const id = b64u(credential.id, 'credential id', 2 * MAX_CREDENTIAL_ID).toString('base64url');
-  const passkey = db.prepare('SELECT * FROM passkeys WHERE credential_id = ?').get(id) as PasskeyRow | undefined;
+  const passkey = await db.get<PasskeyRow>('SELECT * FROM passkeys WHERE credential_id = ?', id);
   if (!passkey) throw new PasskeyError('unknown passkey', 'This passkey is not registered here (it may have been removed)');
   if (row.user_id !== null && passkey.user_id !== row.user_id) throw new PasskeyError('passkey of another user');
   if (passkey.rp_id !== row.rp_id) throw new PasskeyError(`passkey registered for ${passkey.rp_id}`, `This passkey works on ${passkey.rp_id} only`);
@@ -495,7 +494,7 @@ export function verifyAssertion(
   }
   const handle = credential.response.userHandle;
   if (handle) {
-    const owner = db.prepare('SELECT webauthn_id FROM users WHERE id = ?').get(passkey.user_id) as { webauthn_id: string | null } | undefined;
+    const owner = await db.get<{ webauthn_id: string | null }>('SELECT webauthn_id FROM users WHERE id = ?', passkey.user_id);
     if (owner?.webauthn_id !== handle) throw new PasskeyError('user handle mismatch');
   }
   const signature = b64u(credential.response.signature, 'signature');
@@ -507,7 +506,8 @@ export function verifyAssertion(
     throw new PasskeyError('signature counter went backwards (possible cloned authenticator)');
   }
   const now = Date.now();
-  db.prepare('UPDATE passkeys SET sign_count = ?, backed_up = ?, last_used_at = ? WHERE id = ?').run(
+  await db.run(
+    'UPDATE passkeys SET sign_count = ?, backed_up = ?, last_used_at = ? WHERE id = ?',
     auth.signCount,
     auth.backedUp ? 1 : 0,
     now,

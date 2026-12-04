@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { policyCovers, type Role, type SecondFactorMethod, type TwoFactorSetup, type TwoFactorStatus } from '../shared/api.ts';
+import type { Queryable } from './database/types.ts';
 import { db } from './db.ts';
 import { decrypt, encrypt, keyedHash } from './secrets.ts';
 import { getSetting } from './settings.ts';
@@ -27,95 +28,88 @@ interface TwoFactorRow {
   totp_enabled_at: number | null;
 }
 
-const row = (userId: number) =>
-  db
-    .prepare('SELECT totp_secret, totp_pending_secret, totp_last_step, totp_enabled_at FROM users WHERE id = ?')
-    .get(userId) as TwoFactorRow | undefined;
+const row = (userId: number, q: Queryable = db) =>
+  q.get<TwoFactorRow>('SELECT totp_secret, totp_pending_secret, totp_last_step, totp_enabled_at FROM users WHERE id = ?', userId);
 
 const recoveryHash = (normalized: string) => keyedHash('recovery-code', normalized);
 
 /** The authenticator app (TOTP) is on. */
-export function twoFactorEnabled(userId: number): boolean {
-  return !!row(userId)?.totp_secret;
+export async function twoFactorEnabled(userId: number, q: Queryable = db): Promise<boolean> {
+  return !!(await row(userId, q))?.totp_secret;
 }
 
 /** Second factors the account has, for the sign-in's second step. */
-export function secondFactorMethods(userId: number): SecondFactorMethod[] {
+export async function secondFactorMethods(userId: number, q: Queryable = db): Promise<SecondFactorMethod[]> {
   const methods: SecondFactorMethod[] = [];
-  if (twoFactorEnabled(userId)) methods.push('totp');
-  if (passkeyCount(userId) > 0) methods.push('passkey');
+  if (await twoFactorEnabled(userId, q)) methods.push('totp');
+  if ((await passkeyCount(userId, q)) > 0) methods.push('passkey');
   return methods;
 }
 
 /** An authenticator app or a passkey: the password alone no longer signs in. */
-export const hasSecondFactor = (userId: number) => secondFactorMethods(userId).length > 0;
+export const hasSecondFactor = async (userId: number, q: Queryable = db) => (await secondFactorMethods(userId, q)).length > 0;
+
+/** The admin's two-factor policy, as a check per role (one read for many users). */
+export async function twoFactorPolicy(): Promise<(role: Role) => boolean> {
+  const policy = await getSetting('require_2fa');
+  return (role) => policyCovers(policy, role);
+}
 
 /** The admin's two-factor policy applies to this role. */
-export const twoFactorRequiredFor = (role: Role) => policyCovers(getSetting('require_2fa'), role);
+export const twoFactorRequiredFor = async (role: Role) => (await twoFactorPolicy())(role);
 
-const recoveryCodesLeft = (userId: number) =>
-  (db.prepare('SELECT COUNT(*) AS n FROM recovery_codes WHERE user_id = ?').get(userId) as { n: number }).n;
+const recoveryCodesLeft = async (userId: number) =>
+  (await db.get<{ n: number }>('SELECT COUNT(*) AS n FROM recovery_codes WHERE user_id = ?', userId))!.n;
 
-export function twoFactorStatus(userId: number): TwoFactorStatus {
-  const r = row(userId);
-  const user = db.prepare('SELECT role, password_hash FROM users WHERE id = ?').get(userId) as { role: Role; password_hash: string } | undefined;
+export async function twoFactorStatus(userId: number): Promise<TwoFactorStatus> {
+  const r = await row(userId);
+  const user = await db.get<{ role: Role; password_hash: string }>('SELECT role, password_hash FROM users WHERE id = ?', userId);
   return {
     enabled: !!r?.totp_secret,
     enabledAt: r?.totp_enabled_at ?? null,
-    recoveryCodesLeft: recoveryCodesLeft(userId),
-    passkeys: passkeyCount(userId),
-    required: !!user && twoFactorRequiredFor(user.role),
+    recoveryCodesLeft: await recoveryCodesLeft(userId),
+    passkeys: await passkeyCount(userId),
+    required: !!user && (await twoFactorRequiredFor(user.role)),
     password: !!user && user.password_hash.startsWith('scrypt$'),
   };
 }
 
 /** A new key, kept aside until a code from it confirms the authenticator app has it. */
-export function startTotpSetup(userId: number, account: string): TwoFactorSetup {
+export async function startTotpSetup(userId: number, account: string): Promise<TwoFactorSetup> {
   const secret = newTotpSecret();
-  db.prepare('UPDATE users SET totp_pending_secret = ? WHERE id = ?').run(encrypt(secret), userId);
+  await db.run('UPDATE users SET totp_pending_secret = ? WHERE id = ?', encrypt(secret), userId);
   const uri = otpauthUri(secret, account);
   return { secret, uri, qrSvg: qrSvg(uri) };
 }
 
-function storeRecoveryCodes(userId: number): string[] {
+async function storeRecoveryCodes(userId: number, tx: Queryable): Promise<string[]> {
   const codes = newRecoveryCodes();
-  db.prepare('DELETE FROM recovery_codes WHERE user_id = ?').run(userId);
-  const insert = db.prepare('INSERT INTO recovery_codes (user_id, code_hash) VALUES (?, ?)');
-  for (const code of codes) insert.run(userId, recoveryHash(normalizeRecoveryCode(code)!));
+  await tx.run('DELETE FROM recovery_codes WHERE user_id = ?', userId);
+  for (const code of codes) await tx.run('INSERT INTO recovery_codes (user_id, code_hash) VALUES (?, ?)', userId, recoveryHash(normalizeRecoveryCode(code)!));
   return codes;
-}
-
-function transaction<T>(fn: () => T): T {
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const result = fn();
-    db.exec('COMMIT');
-    return result;
-  } catch (err) {
-    if (db.isTransaction) db.exec('ROLLBACK');
-    throw err;
-  }
 }
 
 /**
  * Turn 2FA on when `code` comes from the pending key. Returns the new recovery
  * codes (shown once), or null for a wrong code or no pending key.
  */
-export function confirmTotpSetup(userId: number, code: string, now = Date.now()): string[] | null {
-  const pending = row(userId)?.totp_pending_secret;
+export async function confirmTotpSetup(userId: number, code: string, now = Date.now()): Promise<string[] | null> {
+  const pending = (await row(userId))?.totp_pending_secret;
   if (!pending) return null;
   const step = matchTotp(decrypt(pending), code, now);
   if (step === null) return null;
-  return transaction(() => {
+  return db.transaction(async (tx) => {
     // Conditional on the same pending key: a concurrent new setup wins.
-    const result = db
-      .prepare(
-        `UPDATE users SET totp_secret = totp_pending_secret, totp_pending_secret = NULL, totp_last_step = ?, totp_enabled_at = ?
-         WHERE id = ? AND totp_pending_secret = ?`,
-      )
-      .run(step, now, userId, pending);
-    if (!Number(result.changes)) return null;
-    return storeRecoveryCodes(userId);
+    const changed = await tx.run(
+      `UPDATE users SET totp_secret = totp_pending_secret, totp_pending_secret = NULL, totp_last_step = ?, totp_enabled_at = ?
+       WHERE id = ? AND totp_pending_secret = ?`,
+      step,
+      now,
+      userId,
+      pending,
+    );
+    if (!changed) return null;
+    return storeRecoveryCodes(userId, tx);
   });
 }
 
@@ -127,69 +121,65 @@ export type SecondFactor = 'totp' | 'recovery';
  * code is deleted. Both are single statements, so two concurrent requests
  * with the same code can't both pass.
  */
-export function useSecondFactor(userId: number, code: string, now = Date.now()): SecondFactor | null {
-  const r = row(userId);
+export async function useSecondFactor(userId: number, code: string, now = Date.now()): Promise<SecondFactor | null> {
+  const r = await row(userId);
   if (!r) return null;
   const trimmed = code.trim().replace(/\s/g, '');
   if (/^\d{6}$/.test(trimmed)) {
     if (!r.totp_secret) return null;
     const step = matchTotp(decrypt(r.totp_secret), trimmed, now, r.totp_last_step);
     if (step === null) return null;
-    const result = db
-      .prepare('UPDATE users SET totp_last_step = ? WHERE id = ? AND (totp_last_step IS NULL OR totp_last_step < ?)')
-      .run(step, userId, step);
-    return Number(result.changes) ? 'totp' : null;
+    const changed = await db.run('UPDATE users SET totp_last_step = ? WHERE id = ? AND (totp_last_step IS NULL OR totp_last_step < ?)', step, userId, step);
+    return changed ? 'totp' : null;
   }
   const normalized = normalizeRecoveryCode(trimmed);
   if (!normalized) return null;
-  const result = db.prepare('DELETE FROM recovery_codes WHERE user_id = ? AND code_hash = ?').run(userId, recoveryHash(normalized));
-  return Number(result.changes) ? 'recovery' : null;
+  const changed = await db.run('DELETE FROM recovery_codes WHERE user_id = ? AND code_hash = ?', userId, recoveryHash(normalized));
+  return changed ? 'recovery' : null;
 }
 
 /** New recovery codes; the previous ones stop working. */
-export function regenerateRecoveryCodes(userId: number): string[] {
-  return transaction(() => storeRecoveryCodes(userId));
+export async function regenerateRecoveryCodes(userId: number): Promise<string[]> {
+  return db.transaction((tx) => storeRecoveryCodes(userId, tx));
 }
 
 /**
  * After a passkey was added: recovery codes when it is the account's first
  * second factor (shown once), else null.
  */
-export function recoveryCodesForFirstPasskey(userId: number): string[] | null {
-  if (twoFactorEnabled(userId) || passkeyCount(userId) !== 1) return null;
-  return transaction(() => storeRecoveryCodes(userId));
+export async function recoveryCodesForFirstPasskey(userId: number): Promise<string[] | null> {
+  return db.transaction(async (tx) => {
+    if ((await twoFactorEnabled(userId, tx)) || (await passkeyCount(userId, tx)) !== 1) return null;
+    return storeRecoveryCodes(userId, tx);
+  });
 }
 
 /** Without any second factor left, recovery codes and waiting sign-ins go too. */
-function dropLeftoversWithoutFactor(userId: number) {
-  if (hasSecondFactor(userId)) return;
-  db.prepare('DELETE FROM recovery_codes WHERE user_id = ?').run(userId);
-  db.prepare('DELETE FROM login_challenges WHERE user_id = ?').run(userId);
+async function dropLeftoversWithoutFactor(userId: number, tx: Queryable) {
+  if (await hasSecondFactor(userId, tx)) return;
+  await tx.run('DELETE FROM recovery_codes WHERE user_id = ?', userId);
+  await tx.run('DELETE FROM login_challenges WHERE user_id = ?', userId);
 }
 
 /** Turn the authenticator app off: its key and pending key go; recovery codes too unless passkeys remain. */
-export function disableTwoFactor(userId: number) {
-  transaction(() => {
-    db.prepare(
-      'UPDATE users SET totp_secret = NULL, totp_pending_secret = NULL, totp_last_step = NULL, totp_enabled_at = NULL WHERE id = ?',
-    ).run(userId);
-    dropLeftoversWithoutFactor(userId);
+export async function disableTwoFactor(userId: number) {
+  await db.transaction(async (tx) => {
+    await tx.run('UPDATE users SET totp_secret = NULL, totp_pending_secret = NULL, totp_last_step = NULL, totp_enabled_at = NULL WHERE id = ?', userId);
+    await dropLeftoversWithoutFactor(userId, tx);
   });
 }
 
 /** After removing a passkey. */
-export function passkeyRemoved(userId: number) {
-  transaction(() => dropLeftoversWithoutFactor(userId));
+export async function passkeyRemoved(userId: number) {
+  await db.transaction((tx) => dropLeftoversWithoutFactor(userId, tx));
 }
 
 /** Admin reset (lost phone and security key): authenticator app, passkeys, recovery codes and waiting sign-ins all go. */
-export function resetTwoFactor(userId: number) {
-  transaction(() => {
-    db.prepare('DELETE FROM passkeys WHERE user_id = ?').run(userId);
-    db.prepare(
-      'UPDATE users SET totp_secret = NULL, totp_pending_secret = NULL, totp_last_step = NULL, totp_enabled_at = NULL WHERE id = ?',
-    ).run(userId);
-    dropLeftoversWithoutFactor(userId);
+export async function resetTwoFactor(userId: number) {
+  await db.transaction(async (tx) => {
+    await tx.run('DELETE FROM passkeys WHERE user_id = ?', userId);
+    await tx.run('UPDATE users SET totp_secret = NULL, totp_pending_secret = NULL, totp_last_step = NULL, totp_enabled_at = NULL WHERE id = ?', userId);
+    await dropLeftoversWithoutFactor(userId, tx);
   });
 }
 
@@ -197,41 +187,38 @@ export function resetTwoFactor(userId: number) {
 
 const sha256 = (value: string) => crypto.createHash('sha256').update(value).digest('hex');
 
-export function createLoginChallenge(userId: number, now = Date.now()) {
+export async function createLoginChallenge(userId: number, now = Date.now()) {
   const token = crypto.randomBytes(32).toString('base64url');
   const expiresAt = now + CHALLENGE_TTL_MS;
-  db.prepare('INSERT INTO login_challenges (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)').run(
-    sha256(token),
-    userId,
-    now,
-    expiresAt,
-  );
+  await db.run('INSERT INTO login_challenges (token_hash, user_id, created_at, expires_at) VALUES (?, ?, ?, ?)', sha256(token), userId, now, expiresAt);
   return { token, expiresAt };
 }
 
 /** A challenge that can still be answered. */
-export function findLoginChallenge(token: string): { tokenHash: string; userId: number } | null {
+export async function findLoginChallenge(token: string): Promise<{ tokenHash: string; userId: number } | null> {
   if (!token || token.length > 100) return null;
-  const found = db
-    .prepare('SELECT token_hash, user_id FROM login_challenges WHERE token_hash = ? AND expires_at > ? AND attempts < ?')
-    .get(sha256(token), Date.now(), CHALLENGE_MAX_ATTEMPTS) as { token_hash: string; user_id: number } | undefined;
+  const found = await db.get<{ token_hash: string; user_id: number }>(
+    'SELECT token_hash, user_id FROM login_challenges WHERE token_hash = ? AND expires_at > ? AND attempts < ?',
+    sha256(token),
+    Date.now(),
+    CHALLENGE_MAX_ATTEMPTS,
+  );
   return found ? { tokenHash: found.token_hash, userId: found.user_id } : null;
 }
 
 /** Count a wrong code; returns how many attempts are left (the challenge is dropped at 0). */
-export function recordChallengeFailure(tokenHash: string): number {
-  db.prepare('UPDATE login_challenges SET attempts = attempts + 1 WHERE token_hash = ?').run(tokenHash);
-  const r = db.prepare('SELECT attempts FROM login_challenges WHERE token_hash = ?').get(tokenHash) as { attempts: number } | undefined;
+export async function recordChallengeFailure(tokenHash: string): Promise<number> {
+  const r = await db.get<{ attempts: number }>('UPDATE login_challenges SET attempts = attempts + 1 WHERE token_hash = ? RETURNING attempts', tokenHash);
   const left = Math.max(0, CHALLENGE_MAX_ATTEMPTS - (r?.attempts ?? CHALLENGE_MAX_ATTEMPTS));
-  if (left === 0) consumeLoginChallenge(tokenHash);
+  if (left === 0) await consumeLoginChallenge(tokenHash);
   return left;
 }
 
 /** True for exactly one caller. */
-export function consumeLoginChallenge(tokenHash: string): boolean {
-  return Number(db.prepare('DELETE FROM login_challenges WHERE token_hash = ?').run(tokenHash).changes) > 0;
+export async function consumeLoginChallenge(tokenHash: string): Promise<boolean> {
+  return (await db.run('DELETE FROM login_challenges WHERE token_hash = ?', tokenHash)) > 0;
 }
 
-export function pruneLoginChallenges() {
-  db.prepare('DELETE FROM login_challenges WHERE expires_at < ?').run(Date.now());
+export async function pruneLoginChallenges() {
+  await db.run('DELETE FROM login_challenges WHERE expires_at < ?', Date.now());
 }

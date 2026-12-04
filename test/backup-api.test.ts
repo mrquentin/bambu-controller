@@ -77,25 +77,25 @@ async function exportBackup(body: object = { passphrase: PASSPHRASE }) {
 }
 
 /** Everything a backup carries, access codes decrypted. */
-function snapshot() {
+async function snapshot() {
   return {
     users: (
-      db.prepare('SELECT id, username, password_hash, role, email, created_at, totp_secret, totp_last_step, totp_enabled_at, webauthn_id FROM users ORDER BY id').all() as {
+      (await db.all('SELECT id, username, password_hash, role, email, created_at, totp_secret, totp_last_step, totp_enabled_at, webauthn_id FROM users ORDER BY id')) as {
         totp_secret: string | null;
       }[]
     ).map((u) => ({ ...u, totp_secret: u.totp_secret && decrypt(u.totp_secret) })),
-    printers: (db.prepare('SELECT * FROM printers ORDER BY id').all() as { access_code: string }[]).map((p) => ({
+    printers: ((await db.all('SELECT * FROM printers ORDER BY id')) as { access_code: string }[]).map((p) => ({
       ...p,
       access_code: decrypt(p.access_code),
     })),
-    jobs: db.prepare('SELECT * FROM print_jobs ORDER BY id').all(),
-    push: db.prepare('SELECT * FROM push_subscriptions ORDER BY id').all(),
-    tokens: db.prepare('SELECT * FROM api_tokens ORDER BY id').all(),
-    recoveryCodes: db.prepare('SELECT * FROM recovery_codes ORDER BY 1, 2').all(),
-    passkeys: db.prepare('SELECT * FROM passkeys ORDER BY id').all(),
-    oidcIdentities: db.prepare('SELECT * FROM oidc_identities ORDER BY id').all(),
-    settings: db.prepare('SELECT * FROM app_settings ORDER BY key').all(),
-    channels: (db.prepare('SELECT * FROM notification_channels ORDER BY id').all() as { settings: string }[]).map((c) => ({
+    jobs: (await db.all('SELECT * FROM print_jobs ORDER BY id')),
+    push: (await db.all('SELECT * FROM push_subscriptions ORDER BY id')),
+    tokens: (await db.all('SELECT * FROM api_tokens ORDER BY id')),
+    recoveryCodes: (await db.all('SELECT * FROM recovery_codes ORDER BY 1, 2')),
+    passkeys: (await db.all('SELECT * FROM passkeys ORDER BY id')),
+    oidcIdentities: (await db.all('SELECT * FROM oidc_identities ORDER BY id')),
+    settings: (await db.all('SELECT * FROM app_settings ORDER BY key')),
+    channels: ((await db.all('SELECT * FROM notification_channels ORDER BY id')) as { settings: string }[]).map((c) => ({
       ...c,
       settings: decrypt(c.settings),
     })),
@@ -128,7 +128,10 @@ function reseal(raw: Buffer, change: (data: Record<string, unknown>, header: Rec
   return Buffer.from(JSON.stringify({ ...file, payload: payload.toString('base64'), tag: cipher.getAuthTag().toString('base64') }));
 }
 
-const userCount = () => (db.prepare('SELECT COUNT(*) AS n FROM users').get() as { n: number }).n;
+const withoutDatabase = (env: NodeJS.ProcessEnv) =>
+  Object.fromEntries(Object.entries(env).filter(([name]) => !name.startsWith('DATABASE_')));
+
+const userCount = async () => ((await db.get('SELECT COUNT(*) AS n FROM users')) as { n: number }).n;
 
 before(async () => {
   app = await buildApp();
@@ -141,42 +144,26 @@ before(async () => {
   await login('operator');
 
   // Printer rows only: 127.0.0.1 so the reconnect after a restore fails fast.
-  db.prepare(
-    "INSERT INTO printers (id, name, model, serial, ip, access_code, camera, tls_verify, created_at) VALUES (4, 'Workshop', 'P1S', 'SERIAL4', '127.0.0.1', ?, 'auto', 1, 1000)",
-  ).run(encrypt(ACCESS_CODE));
-  db.prepare(
-    "INSERT INTO print_jobs (printer_id, printer_name, task, status, started_at, ended_at, updated_at, paused_ms) VALUES (4, 'Workshop', 'benchy', 'finished', 10, 20, 20, 5)",
-  ).run();
-  db.prepare(
-    "INSERT INTO print_jobs (printer_id, printer_name, task, status, started_at, ended_at, updated_at) VALUES (NULL, 'Gone', 'cube', 'failed', 30, 40, 40)",
-  ).run();
-  db.prepare(
-    "INSERT INTO api_tokens (user_id, name, token_hash, hint, role, created_at, expires_at) VALUES (2, 'Home Assistant', ?, 'bc_abcd', 'viewer', 60, NULL)",
-  ).run(crypto.createHash('sha256').update('bc_test-token').digest('hex'));
+  await db.run("INSERT INTO printers (id, name, model, serial, ip, access_code, camera, tls_verify, created_at) VALUES (4, 'Workshop', 'P1S', 'SERIAL4', '127.0.0.1', ?, 'auto', 1, 1000)", encrypt(ACCESS_CODE));
+  await db.run("INSERT INTO print_jobs (printer_id, printer_name, task, status, started_at, ended_at, updated_at, paused_ms) VALUES (4, 'Workshop', 'benchy', 'finished', 10, 20, 20, 5)");
+  await db.run("INSERT INTO print_jobs (printer_id, printer_name, task, status, started_at, ended_at, updated_at) VALUES (NULL, 'Gone', 'cube', 'failed', 30, 40, 40)");
+  await db.run("INSERT INTO api_tokens (user_id, name, token_hash, hint, role, created_at, expires_at) VALUES (2, 'Home Assistant', ?, 'bc_abcd', 'viewer', 60, NULL)", crypto.createHash('sha256').update('bc_test-token').digest('hex'));
   // The operator has two-factor authentication on, with two recovery codes left.
-  db.prepare('UPDATE users SET totp_secret = ?, totp_last_step = 123, totp_enabled_at = 70 WHERE id = 2').run(encrypt('JBSWY3DPEHPK3PXP'));
-  db.prepare('INSERT INTO recovery_codes (user_id, code_hash) VALUES (2, ?), (2, ?)').run(
-    keyedHash('recovery-code', 'aaaa-bbbb-cccc'),
-    keyedHash('recovery-code', 'dddd-eeee-ffff'),
-  );
+  await db.run('UPDATE users SET totp_secret = ?, totp_last_step = 123, totp_enabled_at = 70 WHERE id = 2', encrypt('JBSWY3DPEHPK3PXP'));
+  (await db.run('INSERT INTO recovery_codes (user_id, code_hash) VALUES (2, ?), (2, ?)', keyedHash('recovery-code', 'aaaa-bbbb-cccc'),
+    keyedHash('recovery-code', 'dddd-eeee-ffff')));
   // ...a passkey, an account at an OIDC provider, and an in-app setting.
-  db.prepare("UPDATE users SET webauthn_id = 'handle-2' WHERE id = 2").run();
-  db.prepare(
-    "INSERT INTO passkeys (user_id, credential_id, public_key, algorithm, rp_id, sign_count, transports, backed_up, name, created_at) VALUES (2, 'cred-1', 'MFkw', -7, 'printers.example.com', 3, '[\"internal\"]', 1, 'Phone', 80)",
-  ).run();
-  db.prepare("INSERT INTO oidc_identities (user_id, issuer, subject, email, created_at) VALUES (2, 'https://idp.example.com', 'sub-2', 'op@example.com', 90)").run();
-  db.prepare(`INSERT INTO app_settings (key, value) VALUES ('require_2fa', '"none"')`).run();
+  await db.run("UPDATE users SET webauthn_id = 'handle-2' WHERE id = 2");
+  await db.run("INSERT INTO passkeys (user_id, credential_id, public_key, algorithm, rp_id, sign_count, transports, backed_up, name, created_at) VALUES (2, 'cred-1', 'MFkw', -7, 'printers.example.com', 3, '[\"internal\"]', 1, 'Phone', 80)");
+  await db.run("INSERT INTO oidc_identities (user_id, issuer, subject, email, created_at) VALUES (2, 'https://idp.example.com', 'sub-2', 'op@example.com', 90)");
+  await db.run(`INSERT INTO app_settings (key, value) VALUES ('require_2fa', '"none"')`);
   getVapidKeys();
-  db.prepare(
-    "INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth, user_agent, on_started, created_at) VALUES (2, 'https://push.example.com/abc', 'pkey', 'akey', 'Firefox', 1, 50)",
-  ).run();
-  db.prepare(
-    "INSERT INTO notification_channels (name, type, enabled, settings, on_hms, created_at, last_error) VALUES ('Team', 'discord', 1, ?, 0, 100, 'HTTP 404')",
-  ).run(encrypt(JSON.stringify({ webhookUrl: 'https://discord.com/api/webhooks/1/channel-secret' })));
+  await db.run("INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth, user_agent, on_started, created_at) VALUES (2, 'https://push.example.com/abc', 'pkey', 'akey', 'Firefox', 1, 50)");
+  await db.run("INSERT INTO notification_channels (name, type, enabled, settings, on_hms, created_at, last_error) VALUES ('Team', 'discord', 1, ?, 0, 100, 'HTTP 404')", encrypt(JSON.stringify({ webhookUrl: 'https://discord.com/api/webhooks/1/channel-secret' })));
 });
 
 after(async () => {
-  manager.shutdown();
+  await manager.shutdown();
   await app.close();
 });
 
@@ -217,20 +204,20 @@ describe('backup export', () => {
 
 describe('backup import', () => {
   it('restores what was exported, replacing everything, and signs everyone out', async () => {
-    const before = snapshot();
+    const before = (await snapshot());
     const vapid = getVapidKeys().publicKey;
     const file = await exportBackup();
 
     // Change things after the backup.
-    db.prepare("UPDATE printers SET name = 'Renamed', access_code = ? WHERE id = 4").run(encrypt('00000000'));
-    db.prepare('DELETE FROM print_jobs').run();
-    db.prepare('DELETE FROM push_subscriptions').run();
-    db.prepare('DELETE FROM api_tokens').run();
-    db.prepare('DELETE FROM recovery_codes').run();
-    db.prepare('DELETE FROM passkeys').run();
-    db.prepare('DELETE FROM oidc_identities').run();
-    db.prepare('DELETE FROM app_settings').run();
-    db.prepare('UPDATE users SET totp_secret = NULL, totp_enabled_at = NULL, webauthn_id = NULL').run();
+    await db.run("UPDATE printers SET name = 'Renamed', access_code = ? WHERE id = 4", encrypt('00000000'));
+    await db.run('DELETE FROM print_jobs');
+    await db.run('DELETE FROM push_subscriptions');
+    await db.run('DELETE FROM api_tokens');
+    await db.run('DELETE FROM recovery_codes');
+    await db.run('DELETE FROM passkeys');
+    await db.run('DELETE FROM oidc_identities');
+    await db.run('DELETE FROM app_settings');
+    await db.run('UPDATE users SET totp_secret = NULL, totp_enabled_at = NULL, webauthn_id = NULL');
     assert.equal((await call('admin', 'POST', '/api/users', { username: 'later', password: PASSWORD })).statusCode, 200);
 
     const res = await importBackup('admin', file);
@@ -238,10 +225,10 @@ describe('backup import', () => {
     assert.deepEqual(res.json().counts, { users: 2, printers: 1, printJobs: 2, pushSubscriptions: 1 });
     assert.match(String(res.headers['set-cookie']), /bc_session=;/);
 
-    assert.deepEqual(snapshot(), before);
+    assert.deepEqual((await snapshot()), before);
     assert.equal(getVapidKeys().publicKey, vapid);
     // Stored under the app secret again.
-    assert.match((db.prepare('SELECT access_code FROM printers').get() as { access_code: string }).access_code, /^enc:v1:/);
+    assert.match(((await db.get('SELECT access_code FROM printers')) as { access_code: string }).access_code, /^enc:v1:/);
     // Every session ended; the backup's accounts sign in.
     assert.equal((await call('admin', 'GET', '/api/printers')).statusCode, 401);
     assert.equal((await call('operator', 'GET', '/api/printers')).statusCode, 401);
@@ -250,19 +237,20 @@ describe('backup import', () => {
     const operator = await call(null, 'POST', '/api/auth/login', { username: 'operator', password: PASSWORD });
     assert.equal(operator.statusCode, 200, operator.body);
     assert.equal(operator.json().twoFactor, true);
-    assert.match((db.prepare('SELECT totp_secret FROM users WHERE id = 2').get() as { totp_secret: string }).totp_secret, /^enc:v1:/);
+    assert.match(((await db.get('SELECT totp_secret FROM users WHERE id = 2')) as { totp_secret: string }).totp_secret, /^enc:v1:/);
     // API tokens keep working (only their hash is stored, not tied to APP_SECRET).
     const bearer = await app.inject({ method: 'GET', url: '/api/v1/printers', headers: { authorization: 'Bearer bc_test-token' } });
     assert.equal(bearer.statusCode, 200, bearer.body);
     assert.equal((await call(null, 'POST', '/api/auth/login', { username: 'later', password: PASSWORD })).statusCode, 401);
     // The printer reconnects with the restored settings.
     assert.equal(manager.get(4)?.connection.row.access_code, ACCESS_CODE);
-    // A safety copy of the database was taken first.
-    assert.ok(fs.existsSync(`${dbPath}.bak-restore`));
+    // On SQLite a safety copy of the database was taken first (PostgreSQL: the operator's pg_dump).
+    const safety = db.dialect === 'sqlite' ? 'bambu-controller.db.bak-restore' : null;
+    if (safety) assert.ok(fs.existsSync(`${dbPath}.bak-restore`));
     const audit = (await call('admin', 'GET', '/api/audit')).json();
     const entry = audit.find((a: { action: string; outcome: string }) => a.action === 'backup.import' && a.outcome === 'success');
     assert.equal(entry.username, 'admin');
-    assert.equal(entry.detail.safetyBackup, 'bambu-controller.db.bak-restore');
+    assert.equal(entry.detail.safetyBackup, safety);
   });
 
   it('accepts an uncompressed backup and a gzipped file', async () => {
@@ -279,11 +267,11 @@ describe('backup import', () => {
   it('refuses a wrong passphrase and changes nothing', async () => {
     const file = await exportBackup();
     assert.equal((await call('admin', 'POST', '/api/users', { username: 'kept', password: PASSWORD })).statusCode, 200);
-    const users = userCount();
+    const users = (await userCount());
     const res = await importBackup('admin', file, 'not the right passphrase');
     assert.equal(res.statusCode, 400);
     assert.equal(res.json().error, 'Wrong passphrase for this backup');
-    assert.equal(userCount(), users);
+    assert.equal((await userCount()), users);
     assert.equal((await call('admin', 'GET', '/api/printers')).statusCode, 200);
     const audit = (await call('admin', 'GET', '/api/audit')).json();
     const entry = audit.find((a: { action: string; outcome: string }) => a.action === 'backup.import' && a.outcome === 'failure');
@@ -292,7 +280,7 @@ describe('backup import', () => {
 
   it('refuses a tampered file', async () => {
     const file = JSON.parse((await exportBackup()).toString());
-    const users = userCount();
+    const users = (await userCount());
 
     // A flipped bit in the ciphertext.
     const payload = Buffer.from(file.payload, 'base64');
@@ -317,7 +305,7 @@ describe('backup import', () => {
     res = await importBackup('admin', undefined);
     assert.equal(res.json().error, 'No backup file provided');
 
-    assert.equal(userCount(), users);
+    assert.equal((await userCount()), users);
     assert.equal((await call('admin', 'GET', '/api/printers')).statusCode, 200);
   });
 
@@ -350,8 +338,8 @@ describe('backup import', () => {
     });
     const res = await importBackup('admin', file);
     assert.equal(res.statusCode, 200, res.body);
-    assert.equal(snapshot().tokens.length, 0);
-    assert.equal(snapshot().recoveryCodes.length, 0);
+    assert.equal((await snapshot()).tokens.length, 0);
+    assert.equal((await snapshot()).recoveryCodes.length, 0);
     await login('admin');
     // ...but a schema 4+ backup must carry the table.
     const missing = reseal(await exportBackup(), (data) => {
@@ -373,10 +361,10 @@ describe('backup import', () => {
     });
     const res = await importBackup('admin', file);
     assert.equal(res.statusCode, 200, res.body);
-    assert.equal(snapshot().passkeys.length, 0);
-    assert.equal(snapshot().oidcIdentities.length, 0);
-    assert.equal(snapshot().settings.length, 0);
-    assert.equal(snapshot().channels.length, 0);
+    assert.equal((await snapshot()).passkeys.length, 0);
+    assert.equal((await snapshot()).oidcIdentities.length, 0);
+    assert.equal((await snapshot()).settings.length, 0);
+    assert.equal((await snapshot()).channels.length, 0);
     await login('admin');
 
     const bad = reseal(await exportBackup(), (data) => {
@@ -388,15 +376,15 @@ describe('backup import', () => {
   });
 
   it('leaves out recovery codes hashed under another APP_SECRET, keeping 2FA on', async () => {
-    db.prepare('UPDATE users SET totp_secret = ?, totp_enabled_at = 70 WHERE id = 2').run(encrypt('JBSWY3DPEHPK3PXP'));
-    db.prepare('INSERT INTO recovery_codes (user_id, code_hash) VALUES (2, ?)').run(keyedHash('recovery-code', 'aaaa-bbbb-cccc'));
+    await db.run('UPDATE users SET totp_secret = ?, totp_enabled_at = 70 WHERE id = 2', encrypt('JBSWY3DPEHPK3PXP'));
+    await db.run('INSERT INTO recovery_codes (user_id, code_hash) VALUES (2, ?)', keyedHash('recovery-code', 'aaaa-bbbb-cccc'));
     const file = reseal(await exportBackup(), (data) => {
       data.recoveryKeyId = 'from-another-server';
     });
     const res = await importBackup('admin', file);
     assert.equal(res.statusCode, 200, res.body);
-    assert.equal(snapshot().recoveryCodes.length, 0);
-    assert.ok((db.prepare('SELECT totp_enabled_at FROM users WHERE id = 2').get() as { totp_enabled_at: number | null }).totp_enabled_at);
+    assert.equal((await snapshot()).recoveryCodes.length, 0);
+    assert.ok(((await db.get('SELECT totp_enabled_at FROM users WHERE id = 2')) as { totp_enabled_at: number | null }).totp_enabled_at);
     await login('admin');
   });
 
@@ -408,7 +396,8 @@ describe('backup import', () => {
       const dataDir = path.join(tmp, 'data');
       const child = path.join(import.meta.dirname, 'helpers', 'restore-elsewhere.ts');
       const { stdout } = await promisify(execFile)(process.execPath, [child, backupFile, PASSPHRASE], {
-        env: { ...process.env, DATA_DIR: dataDir, APP_SECRET: 'a-completely-different-app-secret', LOG_LEVEL: 'silent' },
+        // Its own SQLite database in its own DATA_DIR (with test:postgres, a PostgreSQL backup restored into SQLite).
+        env: { ...withoutDatabase(process.env), DATA_DIR: dataDir, APP_SECRET: 'a-completely-different-app-secret', LOG_LEVEL: 'silent' },
       });
       const result = JSON.parse(stdout.trim().split('\n').at(-1)!);
       assert.equal(result.status, 200, JSON.stringify(result));

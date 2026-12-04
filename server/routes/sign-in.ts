@@ -29,7 +29,7 @@ import {
   verifyPassword,
 } from '../auth.ts';
 import { config } from '../config.ts';
-import { db } from '../db.ts';
+import { db, isUniqueViolation } from '../db.ts';
 import { HttpError } from '../http-error.ts';
 import {
   OIDC_STATE_TTL_MS,
@@ -88,12 +88,12 @@ const OIDC_COOKIE_PATH = '/api/auth/oidc';
  * session signed in within REAUTH_WINDOW_MS. Returns an error or null.
  */
 export async function confirmIdentity(request: FastifyRequest, password: string | undefined): Promise<string | null> {
-  const user = getUser(request.user!.id)!;
+  const user = (await getUser(request.user!.id))!;
   if (user.password_hash.startsWith('scrypt$')) {
     // A missing password is checked like a wrong one: no branch skips the check.
     return (await verifyPassword(password ?? '', user.password_hash)) ? null : 'Current password is incorrect';
   }
-  const signedInAt = sessionSignedInAt(request);
+  const signedInAt = await sessionSignedInAt(request);
   if (signedInAt !== null && Date.now() - signedInAt < REAUTH_WINDOW_MS) return null;
   return 'Sign out and in again to confirm it’s you, then try again within 10 minutes';
 }
@@ -107,18 +107,18 @@ export type SecondFactorCheck =
  * recovery code), or else a passkey (`purpose`: its challenge). Callers
  * refuse requests with neither first.
  */
-export function checkSecondFactor(
+export async function checkSecondFactor(
   userId: number,
   proof: { code?: string; passkey?: PasskeyAssertion },
   purpose: 'second-factor' | 'reauth',
   loginChallenge?: string,
-): SecondFactorCheck {
+): Promise<SecondFactorCheck> {
   if (!proof.passkey) {
-    const method = proof.code === undefined ? null : useSecondFactor(userId, proof.code);
+    const method = proof.code === undefined ? null : await useSecondFactor(userId, proof.code);
     return method ? { ok: true, method } : { ok: false, reason: 'code' };
   }
   try {
-    verifyAssertion(proof.passkey, purpose, { userId, loginChallenge });
+    await verifyAssertion(proof.passkey, purpose, { userId, loginChallenge });
     return { ok: true, method: 'passkey' };
   } catch (err) {
     if (!(err instanceof PasskeyError)) throw err;
@@ -188,8 +188,8 @@ function cleanName(value: string | undefined, fallback: string): string {
   return name || fallback;
 }
 
-function startSession(request: FastifyRequest, reply: FastifyReply, userId: number, method: 'passkey' | 'oidc') {
-  setSessionCookie(reply, createSession(userId, request, method));
+async function startSession(request: FastifyRequest, reply: FastifyReply, userId: number, method: 'passkey' | 'oidc') {
+  setSessionCookie(reply, await createSession(userId, request, method));
 }
 
 /** Binds the sign-in to this browser: the callback must come back with the same state. */
@@ -223,7 +223,7 @@ async function beginOidc(reply: FastifyReply, mode: 'login' | 'link', userId: nu
 export async function signInRoutes(app: FastifyInstance) {
   /** Passwordless sign-in, step 1: a challenge for any passkey registered here. */
   app.post('/api/auth/passkey/options', { config: credentialLimit }, async (request): Promise<PasskeyRequestOptions> =>
-    assertionOptions(relyingParty(request), 'login'),
+    await assertionOptions(relyingParty(request), 'login'),
   );
 
   /** Passwordless sign-in, step 2: the passkey's answer. A passkey verifies the user itself, so no second factor is asked. */
@@ -236,16 +236,16 @@ export async function signInRoutes(app: FastifyInstance) {
     async (request, reply) => {
       const blocked = loginBlockedFor(request.ip, PASSKEY_THROTTLE_NAME);
       if (blocked > 0) {
-        audit(request, { action: 'auth.login', outcome: 'blocked', username: null, detail: { method: 'passkey' } });
+        await audit(request, { action: 'auth.login', outcome: 'blocked', username: null, detail: { method: 'passkey' } });
         return reply.code(429).send({ error: `Too many failed attempts. Try again in ${Math.ceil(blocked / 60_000)} min.` });
       }
-      let result: ReturnType<typeof verifyAssertion>;
+      let result: Awaited<ReturnType<typeof verifyAssertion>>;
       try {
-        result = verifyAssertion(request.body.passkey, 'login');
+        result = await verifyAssertion(request.body.passkey, 'login');
       } catch (err) {
         if (!(err instanceof PasskeyError)) throw err;
         const locked = recordLoginFailure(request.ip, PASSKEY_THROTTLE_NAME);
-        audit(request, {
+        await audit(request, {
           action: 'auth.login',
           outcome: 'failure',
           username: null,
@@ -253,10 +253,10 @@ export async function signInRoutes(app: FastifyInstance) {
         });
         return reply.code(401).send({ error: err.message });
       }
-      const user = getUser(result.userId)!;
+      const user = (await getUser(result.userId))!;
       clearLoginFailures(request.ip, PASSKEY_THROTTLE_NAME);
-      startSession(request, reply, user.id, 'passkey');
-      audit(request, { action: 'auth.login', username: user.username, detail: { method: 'passkey', passkey: result.passkey.name } });
+      await startSession(request, reply, user.id, 'passkey');
+      await audit(request, { action: 'auth.login', username: user.username, detail: { method: 'passkey', passkey: result.passkey.name } });
       return { ok: true };
     },
   );
@@ -276,10 +276,10 @@ export async function signInRoutes(app: FastifyInstance) {
       },
     },
     async (request, reply): Promise<PasskeyRequestOptions | void> => {
-      const challenge = findLoginChallenge(request.body.challenge);
+      const challenge = await findLoginChallenge(request.body.challenge);
       if (!challenge) return reply.code(401).send({ error: 'Sign-in expired, enter your password again' });
-      if (passkeyCount(challenge.userId) === 0) return reply.code(409).send({ error: 'This account has no passkey' });
-      return assertionOptions(relyingParty(request), 'second-factor', challenge.userId, challenge.tokenHash);
+      if (await passkeyCount(challenge.userId) === 0) return reply.code(409).send({ error: 'This account has no passkey' });
+      return await assertionOptions(relyingParty(request), 'second-factor', challenge.userId, challenge.tokenHash);
     },
   );
 
@@ -297,8 +297,8 @@ export async function signInRoutes(app: FastifyInstance) {
     { config: credentialLimit },
     async (request, reply) => {
       const back = (params: Record<string, string>) => reply.redirect(`/#/oidc?${new URLSearchParams(params)}`, 303);
-      const fail = (code: string, detail: string, username: string | null = null) => {
-        audit(request, { action: 'auth.oidc', outcome: 'failure', username, detail: { reason: detail.slice(0, 300) } });
+      const fail = async (code: string, detail: string, username: string | null = null) => {
+        await audit(request, { action: 'auth.oidc', outcome: 'failure', username, detail: { reason: detail.slice(0, 300) } });
         return back({ error: code });
       };
       reply.clearCookie(OIDC_COOKIE, { path: OIDC_COOKIE_PATH });
@@ -310,7 +310,7 @@ export async function signInRoutes(app: FastifyInstance) {
       // The state must come back to the browser that started the sign-in (login CSRF).
       const sameBrowser =
         !!stateParam && cookie.length === stateParam.length && crypto.timingSafeEqual(Buffer.from(cookie), Buffer.from(stateParam));
-      const state = sameBrowser ? takeOidcState(stateParam) : null;
+      const state = sameBrowser ? await takeOidcState(stateParam) : null;
       if (!state) return fail('expired', sameBrowser ? 'unknown or expired state' : 'state does not match this browser');
       if (typeof query.error === 'string') {
         return fail(query.error === 'access_denied' ? 'denied' : 'failed', `provider error: ${query.error} ${query.error_description ?? ''}`);
@@ -327,14 +327,14 @@ export async function signInRoutes(app: FastifyInstance) {
       }
 
       if (state.mode === 'link') {
-        const user = getUser(state.userId!);
+        const user = await getUser(state.userId!);
         if (!user) return fail('expired', 'account removed during the link');
-        const owner = identityUser(profile.subject);
+        const owner = await identityUser(profile.subject);
         if (owner !== null) {
           return fail(owner === user.id ? 'already-linked' : 'linked-elsewhere', 'provider account already linked', user.username);
         }
-        linkIdentity(user.id, profile);
-        audit(request, { action: 'auth.oidc_link', username: user.username, detail: { issuer: config.oidc.issuer, email: profile.email } });
+        await linkIdentity(user.id, profile);
+        await audit(request, { action: 'auth.oidc_link', username: user.username, detail: { issuer: config.oidc.issuer, email: profile.email } });
         return back({ linked: '1' });
       }
 
@@ -342,65 +342,70 @@ export async function signInRoutes(app: FastifyInstance) {
       const groupRole = s.groupsClaim ? roleFromGroups(profile.groups, s.roleGroups) : null;
       if (s.groupsClaim && !groupRole) return fail('not-allowed', `in none of the OIDC_*_GROUPS (${profile.groups.join(', ').slice(0, 200)})`, profile.username);
 
-      let userId = identityUser(profile.subject);
+      let userId = await identityUser(profile.subject);
       if (userId === null) {
         if (!s.autoCreate) return fail('no-account', 'no linked account (OIDC_AUTO_CREATE is off)', profile.username);
-        const created = createOidcAccount(profile, groupRole ?? s.defaultRole);
+        const created = await createOidcAccount(profile, groupRole ?? s.defaultRole);
         if ('error' in created) return fail(created.error, created.detail, profile.username);
         userId = created.id;
-        audit(request, { action: 'auth.oidc_create', username: created.username, detail: { role: created.role, email: created.email } });
+        await audit(request, { action: 'auth.oidc_create', username: created.username, detail: { role: created.role, email: created.email } });
       }
-      touchIdentity(profile.subject, profile.email);
-      let user = getUser(userId)!;
+      await touchIdentity(profile.subject, profile.email);
+      let user = (await getUser(userId))!;
 
       // With groups, the provider decides the role (the last admin is never demoted).
-      if (groupRole && groupRole !== user.role && setRole(user.id, groupRole)) {
-        audit(request, {
+      if (groupRole && groupRole !== user.role && await setRole(user.id, groupRole)) {
+        await audit(request, {
           action: 'user.role_change',
           username: user.username,
           detail: { target: user.username, from: user.role, to: groupRole, source: 'OIDC groups' },
         });
-        user = getUser(userId)!;
+        user = (await getUser(userId))!;
       }
 
       // OIDC_2FA=local: the app's own second factor is still asked.
-      if (s.twoFactor === 'local' && hasSecondFactor(user.id)) {
-        const { token, expiresAt } = createLoginChallenge(user.id);
-        audit(request, { action: 'auth.login_oidc', username: user.username, detail: { next: '2fa' } });
-        return back({ challenge: token, expires: String(expiresAt), methods: secondFactorMethods(user.id).join(',') });
+      if (s.twoFactor === 'local' && await hasSecondFactor(user.id)) {
+        const { token, expiresAt } = await createLoginChallenge(user.id);
+        await audit(request, { action: 'auth.login_oidc', username: user.username, detail: { next: '2fa' } });
+        return back({ challenge: token, expires: String(expiresAt), methods: (await secondFactorMethods(user.id)).join(',') });
       }
-      startSession(request, reply, user.id, 'oidc');
-      audit(request, { action: 'auth.login', username: user.username, detail: { method: 'oidc' } });
+      await startSession(request, reply, user.id, 'oidc');
+      await audit(request, { action: 'auth.login', username: user.username, detail: { method: 'oidc' } });
       return back({ ok: '1' });
     },
   );
 }
 
 /** An account for a first OIDC sign-in (OIDC_AUTO_CREATE), linked to the provider account. */
-function createOidcAccount(
+async function createOidcAccount(
   profile: OidcProfile,
   role: Role,
-): { id: number; username: string; role: Role; email: string | null } | { error: string; detail: string } {
+): Promise<{ id: number; username: string; role: Role; email: string | null } | { error: string; detail: string }> {
   const username = profile.username;
   const { minLength, maxLength } = ACCOUNT.username;
   if (!username || !/^[\w.@-]+$/.test(username) || username.length < minLength || username.length > maxLength) {
     return { error: 'invalid-username', detail: `unusable username "${String(username).slice(0, 64)}" (${config.oidc!.usernameClaim})` };
   }
-  if (loginTaken(username)) return { error: 'username-taken', detail: `username ${username} is taken by an unlinked account` };
-  const email = profile.email && profile.email.length <= ACCOUNT.email.maxLength && !loginTaken(profile.email) ? profile.email : null;
-  db.exec('BEGIN IMMEDIATE');
+  if (await loginTaken(username)) return { error: 'username-taken', detail: `username ${username} is taken by an unlinked account` };
+  const email = profile.email && profile.email.length <= ACCOUNT.email.maxLength && !(await loginTaken(profile.email)) ? profile.email : null;
+  const taken = () => Object.assign(new Error('taken'), { taken: true });
   try {
-    if (loginTaken(username)) throw Object.assign(new Error('taken'), { taken: true });
-    const result = db
-      .prepare('INSERT INTO users (username, password_hash, role, email, created_at) VALUES (?, ?, ?, ?, ?)')
-      .run(username, NO_PASSWORD, role, email, Date.now());
-    const id = Number(result.lastInsertRowid);
-    if (!linkIdentity(id, profile)) throw Object.assign(new Error('linked'), { taken: true });
-    db.exec('COMMIT');
+    const id = await db.transaction(async (tx) => {
+      if (await loginTaken(username, null, tx)) throw taken();
+      const created = await tx.get<{ id: number }>(
+        'INSERT INTO users (username, password_hash, role, email, created_at) VALUES (?, ?, ?, ?, ?) RETURNING id',
+        username,
+        NO_PASSWORD,
+        role,
+        email,
+        Date.now(),
+      );
+      if (!(await linkIdentity(created!.id, profile, tx))) throw taken();
+      return created!.id;
+    });
     return { id, username, role, email };
   } catch (err) {
-    if (db.isTransaction) db.exec('ROLLBACK');
-    if ((err as { taken?: boolean }).taken || /UNIQUE/.test((err as Error).message)) {
+    if ((err as { taken?: boolean }).taken || isUniqueViolation(err)) {
       return { error: 'username-taken', detail: `username ${username} was just taken` };
     }
     throw err;
@@ -412,7 +417,7 @@ function createOidcAccount(
 export async function signInAccountRoutes(app: FastifyInstance) {
   // ------------------------------------------------------------ passkeys
 
-  app.get('/api/auth/passkeys', { config: setupAllowed }, async (request): Promise<PasskeyInfo[]> => listPasskeys(request.user!.id));
+  app.get('/api/auth/passkeys', { config: setupAllowed }, async (request): Promise<PasskeyInfo[]> => await listPasskeys(request.user!.id));
 
   /** Adding a passkey, step 1 (needs the password, see confirmIdentity). */
   app.post<{ Body: { password?: string } }>(
@@ -420,15 +425,15 @@ export async function signInAccountRoutes(app: FastifyInstance) {
     { config: { ...credentialLimit, ...setupAllowed }, schema: { body: passwordBody } },
     async (request, reply): Promise<PasskeyCreationOptions | void> => {
       const user = request.user!;
-      if (passkeyCount(user.id) >= ACCOUNT.maxPasskeys) {
+      if (await passkeyCount(user.id) >= ACCOUNT.maxPasskeys) {
         return reply.code(409).send({ error: `At most ${ACCOUNT.maxPasskeys} passkeys per account: remove one first` });
       }
       const problem = await confirmIdentity(request, request.body?.password);
       if (problem) {
-        audit(request, { action: 'auth.passkey_add', outcome: 'failure', detail: { reason: 'password' } });
+        await audit(request, { action: 'auth.passkey_add', outcome: 'failure', detail: { reason: 'password' } });
         return reply.code(400).send({ error: problem });
       }
-      return registrationOptions(user, relyingParty(request));
+      return await registrationOptions(user, relyingParty(request));
     },
   );
 
@@ -448,19 +453,19 @@ export async function signInAccountRoutes(app: FastifyInstance) {
     },
     async (request, reply): Promise<PasskeyRegistered | void> => {
       const userId = request.user!.id;
-      if (passkeyCount(userId) >= ACCOUNT.maxPasskeys) {
+      if (await passkeyCount(userId) >= ACCOUNT.maxPasskeys) {
         return reply.code(409).send({ error: `At most ${ACCOUNT.maxPasskeys} passkeys per account: remove one first` });
       }
       let passkey: PasskeyInfo;
       try {
-        passkey = verifyRegistration(userId, request.body.passkey, cleanName(request.body.name, 'Passkey'));
+        passkey = await verifyRegistration(userId, request.body.passkey, cleanName(request.body.name, 'Passkey'));
       } catch (err) {
         if (!(err instanceof PasskeyError)) throw err;
-        audit(request, { action: 'auth.passkey_add', outcome: 'failure', detail: { reason: err.reason } });
+        await audit(request, { action: 'auth.passkey_add', outcome: 'failure', detail: { reason: err.reason } });
         return reply.code(err.reason === 'already registered' ? 409 : 400).send({ error: err.message });
       }
-      const recoveryCodes = recoveryCodesForFirstPasskey(userId);
-      audit(request, { action: 'auth.passkey_add', detail: { passkey: passkey.name, rpId: passkey.rpId, synced: passkey.backedUp } });
+      const recoveryCodes = await recoveryCodesForFirstPasskey(userId);
+      await audit(request, { action: 'auth.passkey_add', detail: { passkey: passkey.name, rpId: passkey.rpId, synced: passkey.backedUp } });
       return { passkey, recoveryCodes };
     },
   );
@@ -477,7 +482,7 @@ export async function signInAccountRoutes(app: FastifyInstance) {
     async (request, reply) => {
       const name = cleanName(request.body.name, '');
       if (!name) return reply.code(400).send({ error: NAME_RULE });
-      if (!renamePasskey(request.user!.id, Number(request.params.id), name)) return reply.code(404).send({ error: 'Passkey not found' });
+      if (!await renamePasskey(request.user!.id, Number(request.params.id), name)) return reply.code(404).send({ error: 'Passkey not found' });
       return { ok: true };
     },
   );
@@ -495,39 +500,39 @@ export async function signInAccountRoutes(app: FastifyInstance) {
     async (request, reply) => {
       const { id: userId, role } = request.user!;
       const id = Number(request.params.id);
-      if (!listPasskeys(userId).some((p) => p.id === id)) return reply.code(404).send({ error: 'Passkey not found' });
-      if (twoFactorRequiredFor(role) && !twoFactorEnabled(userId) && passkeyCount(userId) === 1) {
+      if (!(await listPasskeys(userId)).some((p) => p.id === id)) return reply.code(404).send({ error: 'Passkey not found' });
+      if (await twoFactorRequiredFor(role) && !await twoFactorEnabled(userId) && await passkeyCount(userId) === 1) {
         return reply.code(409).send({
           error: 'Two-factor authentication is required for your account: add another passkey or an authenticator app first',
         });
       }
-      const user = getUser(userId)!;
-      if (user.password_hash === NO_PASSWORD && passkeyCount(userId) === 1 && listIdentities(userId).length === 0) {
+      const user = (await getUser(userId))!;
+      if (user.password_hash === NO_PASSWORD && await passkeyCount(userId) === 1 && (await listIdentities(userId)).length === 0) {
         return reply.code(409).send({ error: 'This is your only way to sign in: keep it, or ask an administrator for a password reset link first' });
       }
       const problem = await confirmIdentity(request, request.body?.password);
       if (problem) {
-        audit(request, { action: 'auth.passkey_remove', outcome: 'failure', detail: { reason: 'password' } });
+        await audit(request, { action: 'auth.passkey_remove', outcome: 'failure', detail: { reason: 'password' } });
         return reply.code(400).send({ error: problem });
       }
-      const removed = deletePasskey(userId, id);
+      const removed = await deletePasskey(userId, id);
       if (!removed) return reply.code(404).send({ error: 'Passkey not found' });
-      passkeyRemoved(userId);
-      audit(request, { action: 'auth.passkey_remove', detail: { passkey: removed.name } });
+      await passkeyRemoved(userId);
+      await audit(request, { action: 'auth.passkey_remove', detail: { passkey: removed.name } });
       return { ok: true };
     },
   );
 
   /** A challenge for one of the user's passkeys, to confirm it's them (in place of a code). */
   app.post('/api/auth/2fa/reauth-options', { config: { ...credentialLimit, ...ownAccount } }, async (request, reply): Promise<PasskeyRequestOptions | void> => {
-    if (passkeyCount(request.user!.id) === 0) return reply.code(409).send({ error: 'This account has no passkey' });
-    return assertionOptions(relyingParty(request), 'reauth', request.user!.id);
+    if (await passkeyCount(request.user!.id) === 0) return reply.code(409).send({ error: 'This account has no passkey' });
+    return await assertionOptions(relyingParty(request), 'reauth', request.user!.id);
   });
 
   // ------------------------------------------------------------ OIDC identities
 
   app.get('/api/auth/oidc/identities', { config: ownAccount }, async (request): Promise<OidcIdentityInfo[]> =>
-    listIdentities(request.user!.id),
+    await listIdentities(request.user!.id),
   );
 
   /** Link an account at the provider: returns the URL to sign in there (needs the password, see confirmIdentity). */
@@ -538,7 +543,7 @@ export async function signInAccountRoutes(app: FastifyInstance) {
       if (!config.oidc) return reply.code(404).send({ error: 'OIDC sign-in is not set up on this server' });
       const problem = await confirmIdentity(request, request.body?.password);
       if (problem) {
-        audit(request, { action: 'auth.oidc_link', outcome: 'failure', detail: { reason: 'password' } });
+        await audit(request, { action: 'auth.oidc_link', outcome: 'failure', detail: { reason: 'password' } });
         return reply.code(400).send({ error: problem });
       }
       return beginOidc(reply, 'link', request.user!.id);
@@ -550,14 +555,14 @@ export async function signInAccountRoutes(app: FastifyInstance) {
     { config: ownAccount, schema: { params: idParams } },
     async (request, reply) => {
       const userId = request.user!.id;
-      const user = getUser(userId)!;
-      const others = listIdentities(userId).filter((i) => i.id !== Number(request.params.id));
-      if (user.password_hash === NO_PASSWORD && passkeyCount(userId) === 0 && others.length === 0) {
+      const user = (await getUser(userId))!;
+      const others = (await listIdentities(userId)).filter((i) => i.id !== Number(request.params.id));
+      if (user.password_hash === NO_PASSWORD && await passkeyCount(userId) === 0 && others.length === 0) {
         return reply.code(409).send({ error: 'This is your only way to sign in: add a passkey, or ask an administrator for a password reset link first' });
       }
-      const removed = unlinkIdentity(userId, Number(request.params.id));
+      const removed = await unlinkIdentity(userId, Number(request.params.id));
       if (!removed) return reply.code(404).send({ error: 'Linked account not found' });
-      audit(request, { action: 'auth.oidc_unlink', detail: { issuer: removed.issuer, email: removed.email } });
+      await audit(request, { action: 'auth.oidc_unlink', detail: { issuer: removed.issuer, email: removed.email } });
       return { ok: true };
     },
   );
@@ -567,7 +572,7 @@ export async function signInAccountRoutes(app: FastifyInstance) {
   app.get('/api/auth/policy', { config: { access: 'admin' } }, async (): Promise<LoginPolicyInfo> => {
     const s = config.oidc;
     return {
-      ...loginPolicy(),
+      ...(await loginPolicy()),
       oidc: s
         ? {
             issuer: s.issuer,
@@ -603,24 +608,22 @@ export async function signInAccountRoutes(app: FastifyInstance) {
     },
     async (request, reply) => {
       const { requireTwoFactor } = request.body;
-      const before = loginPolicy().requireTwoFactor;
+      const before = (await loginPolicy()).requireTwoFactor;
       const me = request.user!;
       // The admin making the change would be locked into setting it up at once.
-      if (policyCovers(requireTwoFactor, me.role) && !hasSecondFactor(me.id)) {
+      if (policyCovers(requireTwoFactor, me.role) && !await hasSecondFactor(me.id)) {
         return reply.code(409).send({ error: 'Set up two-factor authentication on your own account first (Settings → Two-factor authentication)' });
       }
-      setSetting('require_2fa', requireTwoFactor);
+      await setSetting('require_2fa', requireTwoFactor);
       if (before !== requireTwoFactor) {
         const affected = (
-          db
-            .prepare(
-              `SELECT role FROM users u WHERE u.totp_secret IS NULL AND NOT EXISTS (SELECT 1 FROM passkeys p WHERE p.user_id = u.id)`,
-            )
-            .all() as { role: Role }[]
+          await db.all<{ role: Role }>(
+            `SELECT role FROM users u WHERE u.totp_secret IS NULL AND NOT EXISTS (SELECT 1 FROM passkeys p WHERE p.user_id = u.id)`,
+          )
         ).filter((u) => policyCovers(requireTwoFactor, u.role)).length;
-        audit(request, { action: 'settings.2fa_policy', detail: { from: before, to: requireTwoFactor, usersWithout2fa: affected } });
+        await audit(request, { action: 'settings.2fa_policy', detail: { from: before, to: requireTwoFactor, usersWithout2fa: affected } });
       }
-      return loginPolicy();
+      return await loginPolicy();
     },
   );
 }

@@ -13,8 +13,9 @@ import {
 import { ACCOUNT } from '../shared/forms.ts';
 import type { RequestApiToken } from './api-tokens.ts';
 import { audit } from './audit.ts';
+import type { Queryable } from './database/types.ts';
 import { db, type UserRow } from './db.ts';
-import { twoFactorRequiredFor } from './two-factor.ts';
+import { twoFactorPolicy, twoFactorRequiredFor } from './two-factor.ts';
 
 const SCRYPT = { N: 1 << 15, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
 export const SESSION_COOKIE = 'bc_session';
@@ -87,12 +88,11 @@ const sha256 = (value: string) => crypto.createHash('sha256').update(value).dige
 /** How a session was signed in (sessions.method). */
 export type SignInMethod = 'password' | '2fa' | 'passkey' | 'oidc' | 'setup' | 'link';
 
-export function createSession(userId: number, request: FastifyRequest, method: SignInMethod = 'password'): string {
+export async function createSession(userId: number, request: FastifyRequest, method: SignInMethod = 'password', q: Queryable = db): Promise<string> {
   const token = crypto.randomBytes(32).toString('base64url');
   const now = Date.now();
-  db.prepare(
+  await q.run(
     'INSERT INTO sessions (token_hash, user_id, expires_at, created_at, last_seen_at, ip, user_agent, method) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-  ).run(
     sha256(token),
     userId,
     now + config.sessionTtlMs,
@@ -106,22 +106,22 @@ export function createSession(userId: number, request: FastifyRequest, method: S
 }
 
 /** When the request's session was signed in (epoch ms), or null without one. */
-export function sessionSignedInAt(request: FastifyRequest): number | null {
+export async function sessionSignedInAt(request: FastifyRequest): Promise<number | null> {
   const token = request.cookies[SESSION_COOKIE];
   if (!token || token.length > 100 || request.apiToken || request.proxyAuth) return null;
-  const row = db.prepare('SELECT created_at FROM sessions WHERE token_hash = ?').get(sha256(token)) as { created_at: number } | undefined;
+  const row = await db.get<{ created_at: number }>('SELECT created_at FROM sessions WHERE token_hash = ?', sha256(token));
   return row?.created_at ?? null;
 }
 
-export function deleteSession(token: string) {
-  db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(sha256(token));
+export async function deleteSession(token: string) {
+  await db.run('DELETE FROM sessions WHERE token_hash = ?', sha256(token));
 }
 
-export function deleteUserSessions(userId: number, exceptToken?: string) {
+export async function deleteUserSessions(userId: number, exceptToken?: string, q: Queryable = db) {
   if (exceptToken) {
-    db.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?').run(userId, sha256(exceptToken));
+    await q.run('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?', userId, sha256(exceptToken));
   } else {
-    db.prepare('DELETE FROM sessions WHERE user_id = ?').run(userId);
+    await q.run('DELETE FROM sessions WHERE user_id = ?', userId);
   }
 }
 
@@ -129,53 +129,48 @@ export function deleteUserSessions(userId: number, exceptToken?: string) {
  * Sessions expire after SESSION_TTL_DAYS (absolute) or SESSION_IDLE_HOURS
  * without activity, whichever comes first.
  */
-export function userFromToken(token: string | undefined): SessionUser | null {
+export async function userFromToken(token: string | undefined): Promise<SessionUser | null> {
   if (!token || token.length > 100) return null;
   const hash = sha256(token);
-  const row = db
-    .prepare(
-      `SELECT u.id, u.username, u.role, u.email, s.expires_at, s.last_seen_at, s.method,
-              (u.totp_secret IS NOT NULL OR EXISTS (SELECT 1 FROM passkeys p WHERE p.user_id = u.id)) AS has_second_factor
-       FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?`,
-    )
-    .get(hash) as
-    | {
-        id: number;
-        username: string;
-        role: Role;
-        email: string | null;
-        expires_at: number;
-        last_seen_at: number;
-        method: SignInMethod;
-        has_second_factor: number;
-      }
-    | undefined;
+  const row = await db.get<{
+    id: number;
+    username: string;
+    role: Role;
+    email: string | null;
+    expires_at: number;
+    last_seen_at: number;
+    method: SignInMethod;
+    has_second_factor: number;
+  }>(
+    `SELECT u.id, u.username, u.role, u.email, s.expires_at, s.last_seen_at, s.method,
+            (u.totp_secret IS NOT NULL OR EXISTS (SELECT 1 FROM passkeys p WHERE p.user_id = u.id)) AS has_second_factor
+     FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?`,
+    hash,
+  );
   if (!row) return null;
   const now = Date.now();
   if (row.expires_at < now || (row.last_seen_at && now - row.last_seen_at > config.sessionIdleMs)) {
-    db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(hash);
+    await db.run('DELETE FROM sessions WHERE token_hash = ?', hash);
     return null;
   }
   if (now - row.last_seen_at > 60_000) {
-    db.prepare('UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?').run(now, hash);
+    await db.run('UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?', now, hash);
   }
   // The role is read on every request: a change applies to open sessions at once.
   const user: SessionUser = { id: row.id, username: row.username, role: row.role, email: row.email };
   // So is the two-factor policy: a session without a second factor can only set one up.
   const trustedProvider = row.method === 'oidc' && config.oidc?.twoFactor === 'provider';
-  if (!row.has_second_factor && !trustedProvider && twoFactorRequiredFor(row.role)) user.twoFactorSetupRequired = true;
+  if (!row.has_second_factor && !trustedProvider && (await twoFactorRequiredFor(row.role))) user.twoFactorSetupRequired = true;
   return user;
 }
 
-export function listSessions(userId: number, currentToken: string | undefined): SessionInfo[] {
+export async function listSessions(userId: number, currentToken: string | undefined): Promise<SessionInfo[]> {
   const current = currentToken ? sha256(currentToken) : '';
-  return (
-    db
-      .prepare(
-        'SELECT token_hash, created_at, last_seen_at, ip, user_agent FROM sessions WHERE user_id = ? ORDER BY last_seen_at DESC',
-      )
-      .all(userId) as { token_hash: string; created_at: number; last_seen_at: number; ip: string | null; user_agent: string | null }[]
-  ).map((s) => ({
+  const rows = await db.all<{ token_hash: string; created_at: number; last_seen_at: number; ip: string | null; user_agent: string | null }>(
+    'SELECT token_hash, created_at, last_seen_at, ip, user_agent FROM sessions WHERE user_id = ? ORDER BY last_seen_at DESC',
+    userId,
+  );
+  return rows.map((s) => ({
     id: s.token_hash.slice(0, SESSION_ID_LENGTH),
     createdAt: s.created_at,
     lastSeenAt: s.last_seen_at,
@@ -185,28 +180,23 @@ export function listSessions(userId: number, currentToken: string | undefined): 
   }));
 }
 
-export function revokeSession(userId: number, id: string) {
-  const result = db
-    .prepare(`DELETE FROM sessions WHERE user_id = ? AND substr(token_hash, 1, ${SESSION_ID_LENGTH}) = ?`)
-    .run(userId, id);
-  return Number(result.changes) > 0;
+export async function revokeSession(userId: number, id: string): Promise<boolean> {
+  return (await db.run(`DELETE FROM sessions WHERE user_id = ? AND substr(token_hash, 1, ${SESSION_ID_LENGTH}) = ?`, userId, id)) > 0;
 }
 
-export function pruneSessions() {
-  db.prepare('DELETE FROM sessions WHERE expires_at < ? OR (last_seen_at > 0 AND last_seen_at < ?)').run(
-    Date.now(),
-    Date.now() - config.sessionIdleMs,
-  );
+export async function pruneSessions() {
+  await db.run('DELETE FROM sessions WHERE expires_at < ? OR (last_seen_at > 0 AND last_seen_at < ?)', Date.now(), Date.now() - config.sessionIdleMs);
 }
 
 // ---------------------------------------------------------------- accounts
 
-export function userCount(): number {
-  return (db.prepare('SELECT COUNT(*) AS c FROM users').get() as { c: number }).c;
+export async function userCount(): Promise<number> {
+  return (await db.get<{ c: number }>('SELECT COUNT(*) AS c FROM users'))!.c;
 }
 
-export function findUser(username: string): UserRow | undefined {
-  return db.prepare('SELECT * FROM users WHERE username = ?').get(username) as UserRow | undefined;
+/** Usernames (and emails) are case-insensitive. */
+export async function findUser(username: string, q: Queryable = db): Promise<UserRow | undefined> {
+  return q.get<UserRow>('SELECT * FROM users WHERE lower(username) = lower(?)', username);
 }
 
 /**
@@ -214,90 +204,108 @@ export function findUser(username: string): UserRow | undefined {
  * username wins, and `loginTaken` keeps one account's email from being
  * another's username, so the answer is never ambiguous.
  */
-export function findUserByLogin(login: string): UserRow | undefined {
-  return findUser(login) ?? (db.prepare('SELECT * FROM users WHERE email = ?').get(login) as UserRow | undefined);
+export async function findUserByLogin(login: string): Promise<UserRow | undefined> {
+  return (await findUser(login)) ?? (await db.get<UserRow>('SELECT * FROM users WHERE lower(email) = lower(?)', login));
 }
 
 /** Whether `value` is already some other account's username or email (case-insensitive); never for null. */
-export function loginTaken(value: string | null, exceptUserId: number | null = null): boolean {
-  return !!db
-    .prepare('SELECT 1 FROM users WHERE (username = ? OR email = ?) AND id IS NOT ?')
-    .get(value, value, exceptUserId);
+export async function loginTaken(value: string | null, exceptUserId: number | null = null, q: Queryable = db): Promise<boolean> {
+  return !!(await q.get(
+    'SELECT 1 FROM users WHERE (lower(username) = lower(?) OR lower(email) = lower(?)) AND id IS DISTINCT FROM ?',
+    value,
+    value,
+    exceptUserId,
+  ));
 }
 
-export function getUser(id: number): UserRow | undefined {
-  return db.prepare('SELECT * FROM users WHERE id = ?').get(id) as UserRow | undefined;
+export async function getUser(id: number, q: Queryable = db): Promise<UserRow | undefined> {
+  return q.get<UserRow>('SELECT * FROM users WHERE id = ?', id);
 }
 
-export function listUsers(): UserInfo[] {
-  return db
-    .prepare(
-      `SELECT u.id, u.username, u.role, u.email, u.created_at AS createdAt,
-              (SELECT MAX(s.last_seen_at) FROM sessions s WHERE s.user_id = u.id) AS lastSeenAt,
-              u.totp_secret IS NOT NULL AS twoFactor,
-              (SELECT COUNT(*) FROM passkeys p WHERE p.user_id = u.id) AS passkeys,
-              EXISTS (SELECT 1 FROM oidc_identities o WHERE o.user_id = u.id) AS sso
-       FROM users u ORDER BY u.username`,
-    )
-    .all()
-    .map((u) => {
-      const info = u as unknown as UserInfo;
-      const twoFactor = !!u.twoFactor;
-      return {
-        ...info,
-        twoFactor,
-        sso: !!u.sso,
-        twoFactorMissing: !twoFactor && info.passkeys === 0 && twoFactorRequiredFor(info.role),
-      };
-    });
+export async function listUsers(): Promise<UserInfo[]> {
+  const rows = await db.all<Omit<UserInfo, 'twoFactor' | 'sso' | 'twoFactorMissing'> & { twoFactor: number; sso: number }>(
+    `SELECT u.id, u.username, u.role, u.email, u.created_at AS "createdAt",
+            (SELECT MAX(s.last_seen_at) FROM sessions s WHERE s.user_id = u.id) AS "lastSeenAt",
+            u.totp_secret IS NOT NULL AS "twoFactor",
+            (SELECT COUNT(*) FROM passkeys p WHERE p.user_id = u.id) AS passkeys,
+            EXISTS (SELECT 1 FROM oidc_identities o WHERE o.user_id = u.id) AS sso
+     FROM users u ORDER BY lower(u.username)`,
+  );
+  const requiredFor = await twoFactorPolicy();
+  return rows.map((u) => {
+    const twoFactor = !!u.twoFactor;
+    return {
+      ...u,
+      twoFactor,
+      sso: !!u.sso,
+      twoFactorMissing: !twoFactor && u.passkeys === 0 && requiredFor(u.role),
+    };
+  });
 }
 
 /** Returns the new user's id. */
-export async function createUser(username: string, password: string, role: Role, email: string | null = null): Promise<number> {
-  const result = db
-    .prepare('INSERT INTO users (username, password_hash, role, email, created_at) VALUES (?, ?, ?, ?, ?)')
-    .run(username, await hashPassword(password), role, email, Date.now());
-  return Number(result.lastInsertRowid);
+export async function createUser(username: string, password: string, role: Role, email: string | null = null, q: Queryable = db): Promise<number> {
+  const hash = await hashPassword(password);
+  const row = await q.get<{ id: number }>(
+    'INSERT INTO users (username, password_hash, role, email, created_at) VALUES (?, ?, ?, ?, ?) RETURNING id',
+    username,
+    hash,
+    role,
+    email,
+    Date.now(),
+  );
+  return row!.id;
 }
 
-export function setEmail(userId: number, email: string | null) {
-  db.prepare('UPDATE users SET email = ? WHERE id = ?').run(email, userId);
+export async function setEmail(userId: number, email: string | null) {
+  await db.run('UPDATE users SET email = ? WHERE id = ?', email, userId);
 }
 
 /** The first-run account (an admin): returns its id, or null when an account already exists. */
 export async function createFirstUser(username: string, password: string): Promise<number | null> {
   const hash = await hashPassword(password);
-  // The conditional INSERT makes concurrent first-run setups safe.
-  const result = db
-    .prepare(
-      `INSERT INTO users (username, password_hash, role, created_at) SELECT ?, ?, 'admin', ? WHERE NOT EXISTS (SELECT 1 FROM users)`,
-    )
-    .run(username, hash, Date.now());
-  return Number(result.changes) ? Number(result.lastInsertRowid) : null;
+  // The conditional INSERT makes concurrent first-run setups safe on SQLite; on
+  // PostgreSQL two could both see no user, so the check runs under a lock there.
+  return db.transaction(async (tx) => {
+    if (db.dialect === 'postgres') await tx.exec('LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE');
+    const row = await tx.get<{ id: number }>(
+      `INSERT INTO users (username, password_hash, role, created_at) SELECT ?, ?, 'admin', ? WHERE NOT EXISTS (SELECT 1 FROM users) RETURNING id`,
+      username,
+      hash,
+      Date.now(),
+    );
+    return row?.id ?? null;
+  });
 }
 
-export async function setPassword(userId: number, password: string) {
-  db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(await hashPassword(password), userId);
+export async function setPassword(userId: number, password: string, q: Queryable = db) {
+  const hash = await hashPassword(password);
+  await q.run('UPDATE users SET password_hash = ? WHERE id = ?', hash, userId);
 }
 
 /**
- * Change a user's role, refusing to demote the last administrator (checked in
- * the same statement, so two concurrent demotions can't both pass).
- * Returns false when refused.
+ * Change a user's role, refusing to demote the last administrator. Returns
+ * false when refused. Checked in the same statement on SQLite; on PostgreSQL
+ * two concurrent demotions could each still count the other admin, so the
+ * admins are locked first.
  */
-export function setRole(userId: number, role: Role): boolean {
-  const result = db
-    .prepare(
+export async function setRole(userId: number, role: Role): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    if (db.dialect === 'postgres' && role !== 'admin') await tx.all(`SELECT id FROM users WHERE role = 'admin' FOR UPDATE`);
+    const changed = await tx.run(
       `UPDATE users SET role = ? WHERE id = ?
          AND (? = 'admin' OR role != 'admin' OR (SELECT COUNT(*) FROM users WHERE role = 'admin') > 1)`,
-    )
-    .run(role, userId, role);
-  return Number(result.changes) > 0;
+      role,
+      userId,
+      role,
+    );
+    return changed > 0;
+  });
 }
 
 /** Its sessions and pending password resets go with it (foreign key cascade). */
-export function deleteUser(id: number) {
-  db.prepare('DELETE FROM users WHERE id = ?').run(id);
+export async function deleteUser(id: number) {
+  await db.run('DELETE FROM users WHERE id = ?', id);
 }
 
 // ---------------------------------------------------------------- account links (invitations, password resets)
@@ -344,16 +352,14 @@ export type NewAccountLink =
  * Create a one-time link. The token is returned once and only its hash is
  * stored. A new password reset replaces the user's previous one.
  */
-export function createAccountLink(link: NewAccountLink, createdBy: number | null, ttlMs: number) {
+export async function createAccountLink(link: NewAccountLink, createdBy: number | null, ttlMs: number) {
   const token = crypto.randomBytes(32).toString('base64url');
   const hash = sha256(token);
   const now = Date.now();
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    if (link.kind === 'reset') db.prepare(`DELETE FROM account_links WHERE kind = 'reset' AND user_id = ?`).run(link.userId);
-    db.prepare(
+  const row = await db.transaction(async (tx) => {
+    if (link.kind === 'reset') await tx.run(`DELETE FROM account_links WHERE kind = 'reset' AND user_id = ?`, link.userId);
+    await tx.run(
       'INSERT INTO account_links (token_hash, kind, role, user_id, email, note, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
-    ).run(
       hash,
       link.kind,
       link.kind === 'invite' ? link.role : null,
@@ -364,58 +370,49 @@ export function createAccountLink(link: NewAccountLink, createdBy: number | null
       now,
       now + ttlMs,
     );
-    db.exec('COMMIT');
-  } catch (err) {
-    if (db.isTransaction) db.exec('ROLLBACK');
-    throw err;
-  }
-  const row = db.prepare(`${LINK_SELECT} WHERE l.token_hash = ?`).get(hash) as unknown as AccountLinkRow;
+    return (await tx.get<AccountLinkRow>(`${LINK_SELECT} WHERE l.token_hash = ?`, hash))!;
+  });
   return { token, link: linkInfo(row), emailedTo: null as string | null };
 }
 
 /** Links that can still be used, newest first. */
-export function listAccountLinks(): AccountLinkInfo[] {
-  return (
-    db.prepare(`${LINK_SELECT} WHERE l.expires_at > ? ORDER BY l.created_at DESC`).all(Date.now()) as unknown as AccountLinkRow[]
-  ).map(linkInfo);
+export async function listAccountLinks(): Promise<AccountLinkInfo[]> {
+  return (await db.all<AccountLinkRow>(`${LINK_SELECT} WHERE l.expires_at > ? ORDER BY l.created_at DESC`, Date.now())).map(linkInfo);
 }
 
 /** A valid (unexpired) link by its secret token. */
-export function findAccountLink(token: string): (AccountLinkInfo & { userId: number | null; tokenHash: string }) | null {
+export async function findAccountLink(token: string): Promise<(AccountLinkInfo & { userId: number | null; tokenHash: string }) | null> {
   if (!token || token.length > 100) return null;
-  const row = db.prepare(`${LINK_SELECT} WHERE l.token_hash = ? AND l.expires_at > ?`).get(sha256(token), Date.now()) as
-    | AccountLinkRow
-    | undefined;
+  const row = await db.get<AccountLinkRow>(`${LINK_SELECT} WHERE l.token_hash = ? AND l.expires_at > ?`, sha256(token), Date.now());
   return row ? { ...linkInfo(row), userId: row.user_id, tokenHash: row.token_hash } : null;
 }
 
 /**
  * Use up a link: true for exactly one caller, even with concurrent requests.
- * Call inside the transaction that applies the link's effect.
+ * Call inside the transaction that applies the link's effect (pass its `tx`).
  */
-export function consumeAccountLink(tokenHash: string): boolean {
-  const result = db.prepare('DELETE FROM account_links WHERE token_hash = ? AND expires_at > ?').run(tokenHash, Date.now());
-  return Number(result.changes) > 0;
+export async function consumeAccountLink(tokenHash: string, q: Queryable): Promise<boolean> {
+  return (await q.run('DELETE FROM account_links WHERE token_hash = ? AND expires_at > ?', tokenHash, Date.now())) > 0;
 }
 
-export function revokeAccountLink(id: string): AccountLinkInfo | null {
-  const row = db
-    .prepare(`${LINK_SELECT} WHERE substr(l.token_hash, 1, ${LINK_ID_LENGTH}) = ?`)
-    .get(id) as AccountLinkRow | undefined;
+export async function revokeAccountLink(id: string): Promise<AccountLinkInfo | null> {
+  const row = await db.get<AccountLinkRow>(`${LINK_SELECT} WHERE substr(l.token_hash, 1, ${LINK_ID_LENGTH}) = ?`, id);
   if (!row) return null;
-  db.prepare('DELETE FROM account_links WHERE token_hash = ?').run(row.token_hash);
+  await db.run('DELETE FROM account_links WHERE token_hash = ?', row.token_hash);
   return linkInfo(row);
 }
 
 /** A reset the user requested themselves ("Forgot password?") within the last `ms`. */
-export function recentSelfServiceReset(userId: number, ms: number): boolean {
-  return !!db
-    .prepare(`SELECT 1 FROM account_links WHERE kind = 'reset' AND user_id = ? AND created_by IS NULL AND created_at > ?`)
-    .get(userId, Date.now() - ms);
+export async function recentSelfServiceReset(userId: number, ms: number): Promise<boolean> {
+  return !!(await db.get(
+    `SELECT 1 FROM account_links WHERE kind = 'reset' AND user_id = ? AND created_by IS NULL AND created_at > ?`,
+    userId,
+    Date.now() - ms,
+  ));
 }
 
-export function pruneAccountLinks() {
-  db.prepare('DELETE FROM account_links WHERE expires_at < ?').run(Date.now());
+export async function pruneAccountLinks() {
+  await db.run('DELETE FROM account_links WHERE expires_at < ?', Date.now());
 }
 
 export function setSessionCookie(reply: FastifyReply, token: string) {
@@ -528,7 +525,7 @@ export async function requireAuth(request: FastifyRequest, reply: FastifyReply) 
     return reply.code(401).send({ error: 'Not authenticated' });
   }
   if (request.apiToken && request.routeOptions.config.sessionOnly) {
-    audit(request, {
+    await audit(request, {
       action: 'auth.forbidden',
       outcome: 'blocked',
       detail: { route: `${request.method} ${request.routeOptions.url}`, reason: 'session only' },
@@ -540,7 +537,7 @@ export async function requireAuth(request: FastifyRequest, reply: FastifyReply) 
   }
   const needed = requiredRole(request.method, request.routeOptions.config.access);
   if (!hasRole(request.user, needed)) {
-    audit(request, {
+    await audit(request, {
       action: 'auth.forbidden',
       outcome: 'blocked',
       detail: { route: `${request.method} ${request.routeOptions.url}`, role: request.user.role },

@@ -32,35 +32,35 @@ function page(query: PageQuery) {
 
 export async function historyRoutes(app: FastifyInstance) {
   app.get<{ Querystring: PageQuery }>('/api/history', { schema: { querystring: pageQuery } }, async (request) =>
-    listJobs(page(request.query)),
+    await listJobs(page(request.query)),
   );
 
-  app.get('/api/history/stats', async () => jobStats());
+  app.get('/api/history/stats', async () => await jobStats());
 
   app.get<{ Params: IdParams; Querystring: PageQuery }>(
     '/api/printers/:id/history',
     { schema: { params: idParams, querystring: pageQuery } },
     async (request, reply) => {
       const printerId = Number(request.params.id);
-      if (!printerKnown(printerId)) return reply.code(404).send({ error: 'Printer not found' });
-      return listJobs({ printerId, ...page(request.query) });
+      if (!await printerKnown(printerId)) return reply.code(404).send({ error: 'Printer not found' });
+      return await listJobs({ printerId, ...page(request.query) });
     },
   );
 
   app.get<{ Params: IdParams }>('/api/printers/:id/history/stats', { schema: { params: idParams } }, async (request, reply) => {
     const printerId = Number(request.params.id);
-    if (!printerKnown(printerId)) return reply.code(404).send({ error: 'Printer not found' });
-    return jobStats(printerId);
+    if (!await printerKnown(printerId)) return reply.code(404).send({ error: 'Printer not found' });
+    return await jobStats(printerId);
   });
 
   app.delete<{ Params: { jobId: string } }>('/api/history/:jobId', { schema: { params: jobParams } }, async (request, reply) => {
-    const job = getJob(Number(request.params.jobId));
+    const job = await getJob(Number(request.params.jobId));
     if (!job) return reply.code(404).send({ error: 'Job not found' });
     if (jobOpen(job.status)) {
       return reply.code(409).send({ error: 'This print is still in progress' });
     }
-    deleteJob(job.id);
-    audit(request, {
+    await deleteJob(job.id);
+    await audit(request, {
       action: 'history.delete',
       detail: { id: job.id, printerId: job.printer_id, printer: job.printer_name, task: job.task, status: job.status },
     });

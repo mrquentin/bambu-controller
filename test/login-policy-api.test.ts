@@ -144,7 +144,7 @@ describe('enforcement', () => {
     assert.equal((await me('victor')).twoFactorSetupRequired, undefined);
     assert.equal((await call('victor', 'GET', '/api/printers')).statusCode, 200);
     // Without the policy, the last factor can go.
-    db.prepare('UPDATE users SET totp_last_step = NULL WHERE username = ?').run('olivia');
+    await db.run('UPDATE users SET totp_last_step = NULL WHERE username = ?', 'olivia');
     assert.equal((await call('olivia', 'POST', '/api/auth/2fa/disable', { password: PASSWORD, code: codeFor('olivia') })).statusCode, 200);
   });
 });

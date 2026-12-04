@@ -66,7 +66,7 @@ const self = { access: 'viewer' as const };
 export async function pushRoutes(app: FastifyInstance) {
   app.get('/api/push/key', async () => ({ publicKey: getVapidKeys().publicKey }));
 
-  app.get('/api/push/subscriptions', async (request) => listSubscriptions(request.user!.id));
+  app.get('/api/push/subscriptions', async (request) => await listSubscriptions(request.user!.id));
 
   app.post<{ Body: { subscription: BrowserSubscription; replaces?: string } }>(
     '/api/push/subscriptions',
@@ -74,12 +74,12 @@ export async function pushRoutes(app: FastifyInstance) {
     async (request, reply) => {
       const input = await parseSubscription(request.body.subscription);
       if (typeof input === 'string') {
-        audit(request, { action: 'push.subscribe', outcome: 'failure', detail: { reason: input } });
+        await audit(request, { action: 'push.subscribe', outcome: 'failure', detail: { reason: input } });
         return reply.code(400).send({ error: input });
       }
       const replaces = request.body.replaces;
-      const saved = saveSubscription(request.user!.id, input, request.headers['user-agent'] ?? null, replaces);
-      audit(request, { action: 'push.subscribe', detail: { device: saved.id, service: saved.service, renewed: Boolean(replaces) } });
+      const saved = await saveSubscription(request.user!.id, input, request.headers['user-agent'] ?? null, replaces);
+      await audit(request, { action: 'push.subscribe', detail: { device: saved.id, service: saved.service, renewed: Boolean(replaces) } });
       return saved;
     },
   );
@@ -88,16 +88,16 @@ export async function pushRoutes(app: FastifyInstance) {
     '/api/push/subscriptions/:id',
     { config: self, schema: { params: idParams, body: preferencesBody } },
     async (request, reply) => {
-      const saved = updatePreferences(request.user!.id, Number(request.params.id), request.body.preferences);
+      const saved = await updatePreferences(request.user!.id, Number(request.params.id), request.body.preferences);
       if (!saved) return reply.code(404).send({ error: 'Device not found' });
       return saved;
     },
   );
 
   app.delete<{ Params: IdParams }>('/api/push/subscriptions/:id', { config: self, schema: { params: idParams } }, async (request, reply) => {
-    const removed = deleteSubscription(request.user!.id, Number(request.params.id));
+    const removed = await deleteSubscription(request.user!.id, Number(request.params.id));
     if (!removed) return reply.code(404).send({ error: 'Device not found' });
-    audit(request, { action: 'push.unsubscribe', detail: { device: removed.id, service: removed.service } });
+    await audit(request, { action: 'push.unsubscribe', detail: { device: removed.id, service: removed.service } });
     return { ok: true };
   });
 

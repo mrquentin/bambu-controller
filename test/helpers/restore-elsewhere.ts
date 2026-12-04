@@ -38,7 +38,7 @@ const res = await app.inject({
   headers: { 'x-requested-with': 'test', 'content-type': `multipart/form-data; boundary=${boundary}`, cookie },
   payload,
 });
-const stored = (db.prepare('SELECT access_code FROM printers').get() as { access_code: string } | undefined)?.access_code ?? null;
+const stored = ((await db.get('SELECT access_code FROM printers')) as { access_code: string } | undefined)?.access_code ?? null;
 const login = await app.inject({
   method: 'POST',
   url: '/api/auth/login',
@@ -54,6 +54,6 @@ console.log(
     adminLogin: login.statusCode,
   }),
 );
-manager.shutdown();
+await manager.shutdown();
 await app.close();
 process.exit(0);

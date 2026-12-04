@@ -4,7 +4,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { LATEST_VERSION, MigrationError, getUserVersion, migrate, migrations, type Migration } from '../server/migrations.ts';
+import { SqliteDatabase } from '../server/database/sqlite.ts';
+import { LATEST_VERSION, MigrationError, migrate as migrateDb, migrations, type MigrateOptions, type Migration } from '../server/migrations.ts';
+
+/** The migrations run through the app's database interface, on a connection the test also inspects directly. */
+const migrate = (db: DatabaseSync, options: MigrateOptions = {}, list: readonly Migration[] = migrations) =>
+  migrateDb(new SqliteDatabase(db), options, list);
+const getUserVersion = (db: DatabaseSync) => Number((db.prepare('PRAGMA user_version').get() as { user_version: number }).user_version);
 
 /** Version 1 only: what the pre-versioning releases are compared with. */
 const BASELINE = migrations.filter((m) => m.version === 1);
@@ -123,17 +129,17 @@ const LAST_UNVERSIONED_SCHEMA = `
   CREATE INDEX push_subscriptions_user ON push_subscriptions(user_id);
 `;
 
-test('a fresh database ends at the latest version', () => {
+test('a fresh database ends at the latest version', async () => {
   const { dir, dbPath, db } = tempDb();
-  assert.equal(migrate(db, { dbPath }), LATEST_VERSION);
+  assert.equal(await migrate(db, { dbPath }), LATEST_VERSION);
   assert.equal(getUserVersion(db), LATEST_VERSION);
   // Nothing to protect on a fresh install.
   assert.deepEqual(fs.readdirSync(dir).filter((f) => f.includes('.bak-v')), []);
 });
 
-test('the baseline migration on a fresh database gives the pre-versioning schema', () => {
+test('the baseline migration on a fresh database gives the pre-versioning schema', async () => {
   const { db } = tempDb();
-  assert.equal(migrate(db, {}, BASELINE), 1);
+  assert.equal(await migrate(db, {}, BASELINE), 1);
 
   const reference = new DatabaseSync(':memory:');
   reference.exec(LAST_UNVERSIONED_SCHEMA);
@@ -148,15 +154,15 @@ test('the baseline migration on a fresh database gives the pre-versioning schema
   ]);
 });
 
-test('running the migrations again is a no-op', () => {
+test('running the migrations again is a no-op', async () => {
   const { dbPath, db } = tempDb();
-  migrate(db, { dbPath });
+  await migrate(db, { dbPath });
   const before = schemaOf(db);
-  assert.equal(migrate(db, { dbPath }), LATEST_VERSION);
+  assert.equal(await migrate(db, { dbPath }), LATEST_VERSION);
   assert.deepEqual(schemaOf(db), before);
 });
 
-test('a database from the oldest release is upgraded in place and keeps its rows', () => {
+test('a database from the oldest release is upgraded in place and keeps its rows', async () => {
   const { dir, dbPath, db } = tempDb();
   db.exec(OLDEST_SCHEMA);
   db.prepare(`INSERT INTO users (id, username, password_hash, created_at) VALUES (1, 'admin', 'hash', 100)`).run();
@@ -168,7 +174,7 @@ test('a database from the oldest release is upgraded in place and keeps its rows
   db.prepare(`INSERT INTO audit_log (at, user_id, username, ip, action) VALUES (300, 1, 'admin', '192.0.2.1', 'login')`).run();
   assert.equal(getUserVersion(db), 0);
 
-  assert.equal(migrate(db, { dbPath }, BASELINE), 1);
+  assert.equal(await migrate(db, { dbPath }, BASELINE), 1);
 
   const reference = new DatabaseSync(':memory:');
   reference.exec(LAST_UNVERSIONED_SCHEMA);
@@ -210,20 +216,20 @@ test('a database from the oldest release is upgraded in place and keeps its rows
   copy.close();
 });
 
-test('a database from the last pre-versioning release is stamped without changes', () => {
+test('a database from the last pre-versioning release is stamped without changes', async () => {
   const { db } = tempDb();
   db.exec(LAST_UNVERSIONED_SCHEMA);
   const before = schemaOf(db);
-  assert.equal(migrate(db, {}, BASELINE), 1);
+  assert.equal(await migrate(db, {}, BASELINE), 1);
   assert.deepEqual(schemaOf(db), before);
 });
 
-test('version 2: existing users become admins, account links are constrained', () => {
+test('version 2: existing users become admins, account links are constrained', async () => {
   const { db } = tempDb();
-  migrate(db, {}, BASELINE);
+  await migrate(db, {}, BASELINE);
   db.prepare(`INSERT INTO users (id, username, password_hash, created_at) VALUES (1, 'admin', 'hash', 100)`).run();
   db.prepare(`INSERT INTO users (id, username, password_hash, created_at) VALUES (2, 'bob', 'hash', 200)`).run();
-  assert.equal(migrate(db, {}, migrations.filter((m) => m.version <= 2)), 2);
+  assert.equal(await migrate(db, {}, migrations.filter((m) => m.version <= 2)), 2);
 
   assert.deepEqual(
     db.prepare('SELECT username, role FROM users ORDER BY id').all().map((r) => ({ ...r })),
@@ -248,12 +254,12 @@ test('version 2: existing users become admins, account links are constrained', (
   assert.equal(db.prepare('SELECT 1 FROM account_links WHERE token_hash = ?').get('b'), undefined);
 });
 
-test('version 4: API tokens are constrained and go with their owner', () => {
+test('version 4: API tokens are constrained and go with their owner', async () => {
   const { db } = tempDb();
-  migrate(db, {}, migrations.filter((m) => m.version <= 3));
+  await migrate(db, {}, migrations.filter((m) => m.version <= 3));
   db.prepare(`INSERT INTO users (id, username, password_hash, role, created_at) VALUES (1, 'admin', 'hash', 'admin', 100)`).run();
   db.prepare(`INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ('tok', 1, 999)`).run();
-  assert.equal(migrate(db, {}, migrations.filter((m) => m.version <= 4)), 4);
+  assert.equal(await migrate(db, {}, migrations.filter((m) => m.version <= 4)), 4);
 
   // Existing rows are untouched.
   assert.equal((db.prepare('SELECT COUNT(*) AS n FROM sessions').get() as { n: number }).n, 1);
@@ -273,11 +279,11 @@ test('version 4: API tokens are constrained and go with their owner', () => {
   assert.equal((db.prepare('SELECT COUNT(*) AS n FROM api_tokens').get() as { n: number }).n, 0);
 });
 
-test('version 5: two-factor columns start off, codes and challenges go with their user', () => {
+test('version 5: two-factor columns start off, codes and challenges go with their user', async () => {
   const { db } = tempDb();
-  assert.equal(migrate(db, {}, migrations.filter((m) => m.version <= 3)), 3);
+  assert.equal(await migrate(db, {}, migrations.filter((m) => m.version <= 3)), 3);
   db.prepare(`INSERT INTO users (id, username, password_hash, created_at) VALUES (1, 'admin', 'hash', 100)`).run();
-  assert.equal(migrate(db, {}, migrations.filter((m) => m.version <= 5)), 5);
+  assert.equal(await migrate(db, {}, migrations.filter((m) => m.version <= 5)), 5);
 
   assert.deepEqual(
     { ...db.prepare('SELECT totp_secret, totp_pending_secret, totp_last_step, totp_enabled_at FROM users WHERE id = 1').get() },
@@ -292,12 +298,12 @@ test('version 5: two-factor columns start off, codes and challenges go with thei
   assert.equal((db.prepare('SELECT COUNT(*) AS n FROM login_challenges').get() as { n: number }).n, 0);
 });
 
-test('version 6: sessions get a sign-in method; passkeys, OIDC links and their pending steps go with their user', () => {
+test('version 6: sessions get a sign-in method; passkeys, OIDC links and their pending steps go with their user', async () => {
   const { db } = tempDb();
-  assert.equal(migrate(db, {}, migrations.filter((m) => m.version <= 5)), 5);
+  assert.equal(await migrate(db, {}, migrations.filter((m) => m.version <= 5)), 5);
   db.prepare(`INSERT INTO users (id, username, password_hash, created_at) VALUES (1, 'admin', 'hash', 100)`).run();
   db.prepare(`INSERT INTO sessions (token_hash, user_id, expires_at) VALUES ('tok', 1, 999)`).run();
-  assert.equal(migrate(db, {}, migrations.filter((m) => m.version <= 6)), 6);
+  assert.equal(await migrate(db, {}, migrations.filter((m) => m.version <= 6)), 6);
 
   assert.deepEqual({ ...db.prepare('SELECT method FROM sessions').get() }, { method: 'password' });
   assert.deepEqual({ ...db.prepare('SELECT webauthn_id FROM users').get() }, { webauthn_id: null });
@@ -332,31 +338,30 @@ test('version 6: sessions get a sign-in method; passkeys, OIDC links and their p
   assert.equal((db.prepare('SELECT COUNT(*) AS n FROM app_settings').get() as { n: number }).n, 1);
 });
 
-test('a database newer than the code is refused', () => {
+test('a database newer than the code is refused', async () => {
   const { db } = tempDb();
-  migrate(db);
+  await migrate(db);
   db.exec(`PRAGMA user_version = ${LATEST_VERSION + 1}`);
-  assert.throws(() => migrate(db), (err: Error) => err instanceof MigrationError && /newer than this release/.test(err.message));
+  await assert.rejects(migrate(db), (err: Error) => err instanceof MigrationError && /newer than this release/.test(err.message));
   assert.equal(getUserVersion(db), LATEST_VERSION + 1);
 });
 
-test('a failing migration rolls back and leaves the previous version', () => {
+test('a failing migration rolls back and leaves the previous version', async () => {
   const { dir, dbPath, db } = tempDb();
-  migrate(db, { dbPath });
+  await migrate(db, { dbPath });
   db.prepare(`INSERT INTO users (username, password_hash, created_at) VALUES ('admin', 'hash', 1)`).run();
   const list: Migration[] = [
     ...migrations,
     {
       version: LATEST_VERSION + 1,
       description: 'test migration',
-      up(d) {
-        d.exec('ALTER TABLE users ADD COLUMN extra TEXT');
-        d.exec('INSERT INTO nope VALUES (1)');
+      sqlite: async (d) => {
+        await d.exec('ALTER TABLE users ADD COLUMN extra TEXT');
+        await d.exec('INSERT INTO nope VALUES (1)');
       },
     },
   ];
-  assert.throws(
-    () => migrate(db, { dbPath }, list),
+  await assert.rejects(migrate(db, { dbPath }, list),
     (err: Error) => err instanceof MigrationError && /test migration\) failed and was rolled back/.test(err.message),
   );
   assert.equal(getUserVersion(db), LATEST_VERSION);
@@ -365,7 +370,7 @@ test('a failing migration rolls back and leaves the previous version', () => {
   assert.equal(db.isTransaction, false);
   // Only the newest backup is kept.
   fs.writeFileSync(path.join(dir, 'bambu-controller.db.bak-v0'), 'old');
-  assert.throws(() => migrate(db, { dbPath }, list), MigrationError);
+  await assert.rejects(migrate(db, { dbPath }, list), MigrationError);
   assert.deepEqual(
     fs.readdirSync(dir).filter((f) => f.includes('.bak-v')),
     [`bambu-controller.db.bak-v${LATEST_VERSION}`],

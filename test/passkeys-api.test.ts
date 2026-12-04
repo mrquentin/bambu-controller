@@ -310,7 +310,7 @@ describe('removing passkeys', () => {
     const bob = ((await call('admin', 'GET', '/api/users')).json() as UserInfo[]).find((u) => u.username === 'bob')!;
     assert.equal(bob.passkeys, 1);
     assert.equal((await call('admin', 'DELETE', `/api/users/${bob.id}/2fa`)).statusCode, 200);
-    assert.equal((db.prepare('SELECT COUNT(*) AS n FROM passkeys WHERE user_id = ?').get(bob.id) as { n: number }).n, 0);
+    assert.equal(((await db.get('SELECT COUNT(*) AS n FROM passkeys WHERE user_id = ?', bob.id)) as { n: number }).n, 0);
     assert.equal(((await login('bob')).json() as { ok?: true }).ok, true);
   });
 });

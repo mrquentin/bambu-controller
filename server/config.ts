@@ -407,6 +407,67 @@ function mqtt(): MqttConfig | null {
   };
 }
 
+export interface DatabaseConfig {
+  host: string;
+  port: number;
+  database: string;
+  user: string;
+  password: string | null;
+  /**
+   * null: no TLS (sslmode=disable, the default without a CA file). require:
+   * encrypted, server not verified; verify-ca: certificate chain only;
+   * verify-full: chain and host name (libpq's meanings).
+   */
+  ssl: { verify: boolean; checkHostname: boolean; caFile: string | null } | null;
+  poolSize: number;
+}
+
+const SSL_MODES = ['disable', 'require', 'verify-ca', 'verify-full'];
+
+/**
+ * PostgreSQL instead of the SQLite file in DATA_DIR: off unless DATABASE_URL
+ * is set. The password stays out of the URL (DATABASE_PASSWORD or its _FILE),
+ * like every other secret, so it never shows up where the URL is printed.
+ */
+function database(): DatabaseConfig | null {
+  const value = optional('DATABASE_URL');
+  const password = secret('DATABASE_PASSWORD', 1);
+  if (!value) {
+    const set = setWithoutFeature({ DATABASE_CA_FILE: '', DATABASE_POOL_SIZE: '10' });
+    if (password !== null) set.push('DATABASE_PASSWORD');
+    if (set.length) throw new Error(`${set.join(', ')} need${set.length === 1 ? 's' : ''} DATABASE_URL`);
+    return null;
+  }
+  const example = 'expected e.g. postgres://bambu@db.lan:5432/bambu';
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error(`Invalid DATABASE_URL (${example})`);
+  }
+  if (url.protocol !== 'postgres:' && url.protocol !== 'postgresql:') throw new Error(`Invalid DATABASE_URL: only PostgreSQL is supported (${example})`);
+  if (url.password) throw new Error('DATABASE_URL must not contain the password: use DATABASE_PASSWORD or DATABASE_PASSWORD_FILE');
+  const database = decodeURIComponent(url.pathname.replace(/^\//, ''));
+  if (!url.hostname || !url.username || !database || database.includes('/')) throw new Error(`Invalid DATABASE_URL: a user, host and database are needed (${example})`);
+  for (const key of url.searchParams.keys()) {
+    if (key !== 'sslmode') throw new Error(`Invalid DATABASE_URL: unsupported parameter "${key}" (only sslmode)`);
+  }
+  const caFile = optional('DATABASE_CA_FILE');
+  const sslmode = url.searchParams.get('sslmode') ?? (caFile ? 'verify-full' : 'disable');
+  if (!SSL_MODES.includes(sslmode)) throw new Error(`Invalid DATABASE_URL sslmode="${sslmode}" (${SSL_MODES.join(', ')})`);
+  if (caFile && (sslmode === 'disable' || sslmode === 'require')) throw new Error(`DATABASE_CA_FILE needs sslmode=verify-full (or verify-ca), not ${sslmode}`);
+  const port = url.port ? Number(url.port) : 5432;
+  return {
+    host: url.hostname.replace(/^\[(.*)\]$/, '$1'),
+    port,
+    database,
+    user: decodeURIComponent(url.username),
+    password,
+    ssl: sslmode === 'disable' ? null : { verify: sslmode !== 'require', checkHostname: sslmode === 'verify-full', caFile },
+    poolSize: num('DATABASE_POOL_SIZE', 10, 1),
+  };
+}
+
 const tlsCertFile = optional('TLS_CERT_FILE');
 const publicUrlValue = publicUrl();
 const tlsKeyFile = optional('TLS_KEY_FILE');
@@ -454,6 +515,8 @@ export const config = {
   oidc: oidc(publicUrlValue),
   /** MQTT bridge to the user's broker (Home Assistant discovery); null = off. */
   mqtt: mqtt(),
+  /** PostgreSQL server; null = the SQLite file in dataDir. */
+  database: database(),
   /** Static frontend build. */
   webDist: path.resolve(import.meta.dirname, '../web/dist'),
 };

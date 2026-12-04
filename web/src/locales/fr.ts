@@ -696,7 +696,7 @@ export const fr: Messages = {
   'backup.exported': 'Sauvegarde enregistrée sous {name}',
   'backup.importTitle': 'Restaurer une sauvegarde',
   'backup.importHint':
-    'Remplace toutes les imprimantes, les utilisateurs, l’historique d’impression et les appareils notifiés par ceux de la sauvegarde. Tout le monde est déconnecté, vous compris : reconnectez-vous avec un compte de la sauvegarde. Une copie de la base actuelle est conservée à côté (bambu-controller.db.bak-restore).',
+    'Remplace toutes les imprimantes, les utilisateurs, l’historique d’impression et les appareils notifiés par ceux de la sauvegarde. Tout le monde est déconnecté, vous compris : reconnectez-vous avec un compte de la sauvegarde. Avec la base SQLite intégrée, une copie de la base actuelle est conservée à côté (bambu-controller.db.bak-restore) ; avec PostgreSQL, sauvegardez-la d’abord (pg_dump).',
   'backup.file': 'Fichier de sauvegarde',
   'backup.restore': 'Restaurer',
   'backup.confirmTitle': 'Remplacer toutes les données par cette sauvegarde ?',

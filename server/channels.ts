@@ -94,7 +94,7 @@ function publicView(row: ChannelRow): NotificationChannel {
   };
 }
 
-const getRow = (id: number) => db.prepare('SELECT * FROM notification_channels WHERE id = ?').get(id) as unknown as ChannelRow | undefined;
+const getRow = (id: number) => db.get<ChannelRow>('SELECT * FROM notification_channels WHERE id = ?', id);
 
 // ---------------------------------------------------------------- validation
 
@@ -196,23 +196,23 @@ function withoutTrailingSlashes(value: string): string {
 
 // ---------------------------------------------------------------- storage
 
-export function listChannels(): NotificationChannel[] {
-  return (db.prepare('SELECT * FROM notification_channels ORDER BY name, id').all() as unknown as ChannelRow[]).map(publicView);
+export async function listChannels(): Promise<NotificationChannel[]> {
+  return (await db.all<ChannelRow>('SELECT * FROM notification_channels ORDER BY name, id')).map(publicView);
 }
 
-export function createChannel(input: NotificationChannelRequest): NotificationChannel {
-  const count = (db.prepare('SELECT COUNT(*) AS n FROM notification_channels').get() as { n: number }).n;
-  if (count >= CHANNEL.maxChannels) throw new HttpError(400, `At most ${CHANNEL.maxChannels} channels; remove one first`);
+export async function createChannel(input: NotificationChannelRequest): Promise<NotificationChannel> {
   const parsed = parseChannel(input);
   if (typeof parsed === 'string') throw new HttpError(400, parsed);
   const e = parsed.events;
-  const result = db
-    .prepare(
+  const row = await db.transaction(async (tx) => {
+    // On PostgreSQL two concurrent creations could each count one under the limit.
+    if (db.dialect === 'postgres') await tx.exec('LOCK TABLE notification_channels IN SHARE ROW EXCLUSIVE MODE');
+    const count = (await tx.get<{ n: number }>('SELECT COUNT(*) AS n FROM notification_channels'))!.n;
+    if (count >= CHANNEL.maxChannels) throw new HttpError(400, `At most ${CHANNEL.maxChannels} channels; remove one first`);
+    return tx.get<ChannelRow>(
       `INSERT INTO notification_channels
          (name, type, enabled, settings, on_started, on_finished, on_failed, on_paused, on_hms, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    )
-    .run(
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING *`,
       parsed.name,
       parsed.type,
       parsed.enabled ? 1 : 0,
@@ -220,27 +220,27 @@ export function createChannel(input: NotificationChannelRequest): NotificationCh
       ...PUSH_EVENTS_IN_COLUMN_ORDER.map((k) => (e[k] ? 1 : 0)),
       Date.now(),
     );
-  return publicView(getRow(Number(result.lastInsertRowid))!);
+  });
+  return publicView(row!);
 }
 
 /** Order of the on_* columns in the INSERT above. */
 const PUSH_EVENTS_IN_COLUMN_ORDER: PushEventKind[] = ['started', 'finished', 'failed', 'paused', 'hms'];
 
 /** null when there is no such channel. */
-export function updateChannel(id: number, input: NotificationChannelRequest): NotificationChannel | null {
-  const existing = getRow(id);
+export async function updateChannel(id: number, input: NotificationChannelRequest): Promise<NotificationChannel | null> {
+  const existing = await getRow(id);
   if (!existing) return null;
   const parsed = parseChannel(input, existing);
   if (typeof parsed === 'string') throw new HttpError(400, parsed);
   const e = parsed.events;
   // New settings may have fixed the last failure: forget it until the next delivery.
   const reconfigured = parsed.type !== existing.type || JSON.stringify(parsed.settings) !== JSON.stringify(settingsOf(existing));
-  db.prepare(
+  const row = await db.get<ChannelRow>(
     `UPDATE notification_channels SET name = ?, type = ?, enabled = ?, settings = ?,
        on_started = ?, on_finished = ?, on_failed = ?, on_paused = ?, on_hms = ?,
-       last_error = CASE WHEN ? THEN NULL ELSE last_error END, last_error_at = CASE WHEN ? THEN NULL ELSE last_error_at END
-     WHERE id = ?`,
-  ).run(
+       last_error = CASE WHEN ? = 1 THEN NULL ELSE last_error END, last_error_at = CASE WHEN ? = 1 THEN NULL ELSE last_error_at END
+     WHERE id = ? RETURNING *`,
     parsed.name,
     parsed.type,
     parsed.enabled ? 1 : 0,
@@ -250,15 +250,13 @@ export function updateChannel(id: number, input: NotificationChannelRequest): No
     reconfigured ? 1 : 0,
     id,
   );
-  return publicView(getRow(id)!);
+  return row ? publicView(row) : null;
 }
 
 /** The removed channel (for the audit log), or null. */
-export function deleteChannel(id: number): NotificationChannel | null {
-  const row = getRow(id);
-  if (!row) return null;
-  db.prepare('DELETE FROM notification_channels WHERE id = ?').run(id);
-  return publicView(row);
+export async function deleteChannel(id: number): Promise<NotificationChannel | null> {
+  const row = await db.get<ChannelRow>('DELETE FROM notification_channels WHERE id = ? RETURNING *', id);
+  return row ? publicView(row) : null;
 }
 
 // ---------------------------------------------------------------- requests
@@ -428,14 +426,19 @@ async function deliver(row: ChannelRow, message: ChannelMessage, context: Channe
     result = { ok: false, error: failureReason(err) };
   }
   const now = Date.now();
-  if (result.ok) {
-    db.prepare('UPDATE notification_channels SET last_success_at = ?, last_error = NULL, last_error_at = NULL WHERE id = ?').run(now, row.id);
-  } else {
-    const error = result.error.slice(0, MAX_ERROR);
-    result = { ok: false, error };
-    db.prepare('UPDATE notification_channels SET last_error = ?, last_error_at = ? WHERE id = ?').run(error, now, row.id);
+  if (!result.ok) {
+    result = { ok: false, error: result.error.slice(0, MAX_ERROR) };
     // The channel's URL is a credential for most types: log only its id and type.
-    log.warn({ channel: { id: row.id, type: row.type, error } }, 'notification channel delivery failed');
+    log.warn({ channel: { id: row.id, type: row.type, error: result.error } }, 'notification channel delivery failed');
+  }
+  try {
+    if (result.ok) {
+      await db.run('UPDATE notification_channels SET last_success_at = ?, last_error = NULL, last_error_at = NULL WHERE id = ?', now, row.id);
+    } else {
+      await db.run('UPDATE notification_channels SET last_error = ?, last_error_at = ? WHERE id = ?', result.error, now, row.id);
+    }
+  } catch (err) {
+    log.error({ channel: { id: row.id }, err: (err as Error).message }, 'could not record the channel delivery');
   }
   return result;
 }
@@ -443,15 +446,19 @@ async function deliver(row: ChannelRow, message: ChannelMessage, context: Channe
 /** Deliver a printer event's message to every enabled channel that wants it. Never throws. */
 export async function sendToChannels(message: ChannelMessage & { kind: PushEventKind }, context: ChannelContext): Promise<void> {
   // The column name comes from the fixed event list, never from input.
-  const rows = db
-    .prepare(`SELECT * FROM notification_channels WHERE enabled = 1 AND ${column(message.kind)} = 1`)
-    .all() as unknown as ChannelRow[];
+  let rows: ChannelRow[];
+  try {
+    rows = await db.all<ChannelRow>(`SELECT * FROM notification_channels WHERE enabled = 1 AND ${column(message.kind)} = 1`);
+  } catch (err) {
+    log.error({ err: (err as Error).message }, 'notification channels: could not read the channels');
+    return;
+  }
   await Promise.all(rows.map((row) => deliver(row, message, context)));
 }
 
 /** Send a test message (even to a disabled channel). null when there is no such channel. */
 export async function sendChannelTest(id: number): Promise<ChannelDelivery | null> {
-  const row = getRow(id);
+  const row = await getRow(id);
   if (!row) return null;
   return deliver(
     row,
