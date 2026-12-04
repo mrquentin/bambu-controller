@@ -50,11 +50,13 @@ import {
   createLoginChallenge,
   findLoginChallenge,
   hasSecondFactor,
+  type SecondFactor,
   passkeyRemoved,
   recoveryCodesForFirstPasskey,
   secondFactorMethods,
   twoFactorEnabled,
   twoFactorRequiredFor,
+  useSecondFactor,
 } from '../two-factor.ts';
 import { idParams, type IdParams } from '../validation.ts';
 import {
@@ -88,11 +90,40 @@ const OIDC_COOKIE_PATH = '/api/auth/oidc';
 export async function confirmIdentity(request: FastifyRequest, password: string | undefined): Promise<string | null> {
   const user = getUser(request.user!.id)!;
   if (user.password_hash.startsWith('scrypt$')) {
-    return password !== undefined && (await verifyPassword(password, user.password_hash)) ? null : 'Current password is incorrect';
+    // A missing password is checked like a wrong one: no branch skips the check.
+    return (await verifyPassword(password ?? '', user.password_hash)) ? null : 'Current password is incorrect';
   }
   const signedInAt = sessionSignedInAt(request);
   if (signedInAt !== null && Date.now() - signedInAt < REAUTH_WINDOW_MS) return null;
   return 'Sign out and in again to confirm it’s you, then try again within 10 minutes';
+}
+
+export type SecondFactorCheck =
+  | { ok: true; method: SecondFactor | 'passkey' }
+  | { ok: false; reason: 'code' | 'passkey'; passkey?: string; message?: string };
+
+/**
+ * Check the second factor a request brings: a code from the app (or a
+ * recovery code), or else a passkey (`purpose`: its challenge). Callers
+ * refuse requests with neither first.
+ */
+export function checkSecondFactor(
+  userId: number,
+  proof: { code?: string; passkey?: PasskeyAssertion },
+  purpose: 'second-factor' | 'reauth',
+  loginChallenge?: string,
+): SecondFactorCheck {
+  if (!proof.passkey) {
+    const method = proof.code === undefined ? null : useSecondFactor(userId, proof.code);
+    return method ? { ok: true, method } : { ok: false, reason: 'code' };
+  }
+  try {
+    verifyAssertion(proof.passkey, purpose, { userId, loginChallenge });
+    return { ok: true, method: 'passkey' };
+  } catch (err) {
+    if (!(err instanceof PasskeyError)) throw err;
+    return { ok: false, reason: 'passkey', passkey: err.reason, message: err.message };
+  }
 }
 
 const b64uString = (maxLength: number) => ({ type: 'string', maxLength, pattern: '^[A-Za-z0-9_-]*$', errorMessage: 'Malformed passkey response' });

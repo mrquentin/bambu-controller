@@ -69,10 +69,9 @@ import {
   twoFactorEnabled,
   twoFactorRequiredFor,
   twoFactorStatus,
-  useSecondFactor,
 } from '../two-factor.ts';
-import { PasskeyError, passkeyCount, verifyAssertion } from '../webauthn.ts';
-import { confirmIdentity, passkeyAssertionSchema } from './sign-in.ts';
+import { passkeyCount } from '../webauthn.ts';
+import { checkSecondFactor, confirmIdentity, passkeyAssertionSchema } from './sign-in.ts';
 import { idParams, type IdParams } from '../validation.ts';
 
 interface Credentials {
@@ -397,31 +396,20 @@ export async function authRoutes(app: FastifyInstance) {
         audit(request, { action: 'auth.login_2fa', outcome: 'blocked', username: user.username });
         return reply.code(429).send({ error: `Too many failed attempts. Try again in ${Math.ceil(blocked / 60_000)} min.` });
       }
-      const { code, passkey } = request.body;
-      let method: string | null = null;
-      let failure: string | undefined;
-      if (passkey) {
-        try {
-          method = verifyAssertion(passkey, 'second-factor', { userId: user.id, loginChallenge: challenge.tokenHash }) && 'passkey';
-        } catch (err) {
-          if (!(err instanceof PasskeyError)) throw err;
-          failure = err.reason;
-        }
-      } else if (code !== undefined) {
-        method = useSecondFactor(user.id, code);
-      }
-      if (!method) {
+      const check = checkSecondFactor(user.id, request.body, 'second-factor', challenge.tokenHash);
+      if (!check.ok) {
         const locked = recordLoginFailure(request.ip, user.username);
         const attemptsLeft = recordChallengeFailure(challenge.tokenHash);
         audit(request, {
           action: 'auth.login_2fa',
           outcome: 'failure',
           username: user.username,
-          detail: { attemptsLeft, ...(failure ? { passkey: failure } : {}), ...(locked ? { lockout: true } : {}) },
+          detail: { attemptsLeft, ...(check.passkey ? { passkey: check.passkey } : {}), ...(locked ? { lockout: true } : {}) },
         });
         if (attemptsLeft === 0) return reply.code(401).send({ error: 'Too many wrong codes, enter your password again' });
-        return reply.code(400).send({ error: passkey ? 'The passkey could not be verified' : CODE_INVALID });
+        return reply.code(400).send({ error: check.reason === 'passkey' ? 'The passkey could not be verified' : CODE_INVALID });
       }
+      const { method } = check;
       if (!consumeLoginChallenge(challenge.tokenHash)) return reply.code(401).send({ error: CHALLENGE_EXPIRED });
       clearLoginFailures(request.ip, user.username);
       setSessionCookie(reply, createSession(user.id, request, '2fa'));
@@ -631,22 +619,10 @@ export async function accountRoutes(app: FastifyInstance) {
       audit(request, { action, outcome: 'failure', detail: { reason: 'password' } });
       return problem;
     }
-    const { code, passkey } = request.body;
-    if (passkey) {
-      try {
-        verifyAssertion(passkey, 'reauth', { userId });
-        return null;
-      } catch (err) {
-        if (!(err instanceof PasskeyError)) throw err;
-        audit(request, { action, outcome: 'failure', detail: { reason: 'passkey', passkey: err.reason } });
-        return err.message;
-      }
-    }
-    if (code === undefined || !useSecondFactor(userId, code)) {
-      audit(request, { action, outcome: 'failure', detail: { reason: 'code' } });
-      return CODE_INVALID;
-    }
-    return null;
+    const check = checkSecondFactor(userId, request.body, 'reauth');
+    if (check.ok) return null;
+    audit(request, { action, outcome: 'failure', detail: { reason: check.reason, ...(check.passkey ? { passkey: check.passkey } : {}) } });
+    return check.message ?? CODE_INVALID;
   }
 
   app.get('/api/auth/2fa', { config: { twoFactorSetup: true } }, async (request): Promise<TwoFactorStatus> => twoFactorStatus(request.user!.id));
