@@ -10,15 +10,67 @@ export interface AuthState {
   user: SessionUser | null;
 }
 
+/**
+ * Account roles, from least to most privileged; each role can do everything
+ * the ones before it can.
+ *  - viewer: watch printers (status, camera, files, history), manage their own account
+ *  - operator: also control printers (commands, prints, uploads, deletions)
+ *  - admin: also add / edit / remove printers, manage users, read the security log
+ */
+export const ROLES = ['viewer', 'operator', 'admin'] as const;
+export type Role = (typeof ROLES)[number];
+
+export const hasRole = (user: { role: Role } | null | undefined, needed: Role) =>
+  !!user && ROLES.indexOf(user.role) >= ROLES.indexOf(needed);
+
 export interface SessionUser {
   id: number;
   username: string;
+  role: Role;
 }
 
 export interface UserInfo {
   id: number;
   username: string;
-  created_at: number;
+  role: Role;
+  createdAt: number;
+  /** Most recent activity of any of the user's sessions; null when signed out everywhere. */
+  lastSeenAt: number | null;
+}
+
+/**
+ * A one-time account link: an invitation to create an account with a given
+ * role, or a password reset for an existing user. Only a hash of the token is
+ * stored; the link itself is shown once, when it is created.
+ */
+export type AccountLinkKind = 'invite' | 'reset';
+
+export interface AccountLinkInfo {
+  /** Short, non-reversible id (not the stored token hash). */
+  id: string;
+  kind: AccountLinkKind;
+  /** Invitations: the role of the account it creates. */
+  role: Role | null;
+  /** Password resets: the account it applies to. */
+  username: string | null;
+  note: string | null;
+  createdBy: string | null;
+  createdAt: number;
+  expiresAt: number;
+}
+
+/** Answer to creating a link: the secret token, only ever sent this once. */
+export interface CreatedAccountLink {
+  token: string;
+  link: AccountLinkInfo;
+}
+
+/** What an anonymous visitor holding a valid link may know about it. */
+export interface AccountLinkPreview {
+  kind: AccountLinkKind;
+  role: Role | null;
+  username: string | null;
+  expiresAt: number;
 }
 
 export interface SessionInfo {

@@ -1,30 +1,27 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import type { AuditRecord, SessionInfo, SessionUser, UserInfo } from '../../../shared/api.ts';
+  import type { AuditRecord, SessionInfo } from '../../../shared/api.ts';
   import { ACCOUNT } from '../../../shared/forms.ts';
   import Notifications from '../components/Notifications.svelte';
   import { api } from '../lib/api';
   import { orToast, toast, toastError } from '../lib/toast.svelte';
+  import { can } from '../lib/session.svelte';
   import { confirmAction } from '../lib/confirm.svelte';
   import { LOCALES, LOCALE_NAMES, formatDate, formatTimeAgo, i18n, setLocale, t, type LocaleChoice } from '../lib/i18n.svelte';
 
-  let { user }: { user: SessionUser } = $props();
-
-  let users = $state<UserInfo[]>([]);
   let sessions = $state<SessionInfo[]>([]);
   let auditLog = $state<AuditRecord[]>([]);
   let auditFilter = $state<'all' | 'problems'>('all');
   let pw = $state({ current: '', next: '', confirm: '' });
   let version = $state<string | null>(null);
-  let newUser = $state({ username: '', password: '' });
 
-  const loadUsers = async () => (users = await orToast(api<UserInfo[]>('/api/users'), []));
   const loadSessions = async () => (sessions = await orToast(api<SessionInfo[]>('/api/auth/sessions'), []));
-  const loadAudit = async () => (auditLog = await orToast(api<AuditRecord[]>('/api/audit'), []));
+  const loadAudit = async () => {
+    if (can('admin')) auditLog = await orToast(api<AuditRecord[]>('/api/audit'), []);
+  };
 
   onMount(() => {
     api<{ version: string }>('/api/health').then((h) => (version = h.version)).catch(() => {});
-    loadUsers();
     loadSessions();
     loadAudit();
   });
@@ -39,36 +36,6 @@
       pw = { current: '', next: '', confirm: '' };
       toast(t('settings.passwordChanged'), 'success');
       loadSessions();
-      loadAudit();
-    } catch (err) {
-      toastError(err);
-    }
-  }
-
-  async function addUser(event: SubmitEvent) {
-    event.preventDefault();
-    try {
-      await api('/api/users', { body: newUser });
-      toast(t('settings.userCreated', { name: newUser.username }), 'success');
-      newUser = { username: '', password: '' };
-      loadUsers();
-      loadAudit();
-    } catch (err) {
-      toastError(err);
-    }
-  }
-
-  async function removeUser(id: number, username: string) {
-    const ok = await confirmAction({
-      title: t('settings.confirmDeleteUserTitle', { name: username }),
-      message: t('settings.confirmDeleteUser'),
-      confirmLabel: t('common.delete'),
-      danger: true,
-    });
-    if (!ok) return;
-    try {
-      await api(`/api/users/${id}`, { method: 'DELETE' });
-      loadUsers();
       loadAudit();
     } catch (err) {
       toastError(err);
@@ -176,29 +143,7 @@
     </table>
   </section>
 
-  <section class="card stack">
-    <header style="margin:0"><h2>{t('settings.users')}</h2></header>
-    <table class="stacked">
-      <tbody>
-        {#each users as u (u.id)}
-          <tr>
-            <td>{u.username} {#if u.id === user.id}<span class="muted small">{t('settings.you')}</span>{/if}</td>
-            <td class="muted small">{t('settings.since', { date: formatDate(u.created_at, { dateStyle: 'medium' }) })}</td>
-            <td style="text-align:right">
-              {#if u.id !== user.id}<button class="small danger" onclick={() => removeUser(u.id, u.username)}>{t('common.delete')}</button>{/if}
-            </td>
-          </tr>
-        {/each}
-      </tbody>
-    </table>
-    <form class="row" onsubmit={addUser}>
-      <input placeholder={t('common.username')} aria-label={t('common.username')} bind:value={newUser.username} required minlength={ACCOUNT.username.minLength} maxlength={ACCOUNT.username.maxLength} autocomplete="off" />
-      <input type="password" placeholder={t('common.password')} aria-label={t('common.password')} bind:value={newUser.password} required minlength={ACCOUNT.password.minLength} maxlength={ACCOUNT.password.maxLength} autocomplete="new-password" />
-      <button>{t('settings.addUser')}</button>
-    </form>
-    <p class="muted small" style="margin:0">{t('auth.passwordHint')} {t('settings.fullAccess')}</p>
-  </section>
-
+  {#if can('admin')}
   <section class="card stack">
     <header style="margin:0">
       <h2>{t('settings.securityLog')}</h2>
@@ -230,6 +175,7 @@
     </div>
     <p class="muted small" style="margin:0">{t('settings.auditRetention', { env: 'AUDIT_RETENTION_DAYS' })}</p>
   </section>
+  {/if}
 
   <footer class="muted small about">
     Bambu Controller {version ? `v${version}` : ''} ·
@@ -255,9 +201,6 @@
   }
   .log :global(div) {
     word-break: break-word;
-  }
-  form.row > input {
-    flex: 1 1 160px;
   }
   @media (max-width: 700px) {
     .stacked tr {

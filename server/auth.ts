@@ -1,8 +1,17 @@
 import crypto from 'node:crypto';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { config } from './config.ts';
-import type { SessionInfo, SessionUser, UserInfo } from '../shared/api.ts';
+import {
+  hasRole,
+  type AccountLinkInfo,
+  type AccountLinkKind,
+  type Role,
+  type SessionInfo,
+  type SessionUser,
+  type UserInfo,
+} from '../shared/api.ts';
 import { ACCOUNT } from '../shared/forms.ts';
+import { audit } from './audit.ts';
 import { db, type UserRow } from './db.ts';
 
 const SCRYPT = { N: 1 << 15, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
@@ -111,9 +120,9 @@ export function userFromToken(token: string | undefined): SessionUser | null {
   const hash = sha256(token);
   const row = db
     .prepare(
-      'SELECT u.id, u.username, s.expires_at, s.last_seen_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?',
+      'SELECT u.id, u.username, u.role, s.expires_at, s.last_seen_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?',
     )
-    .get(hash) as { id: number; username: string; expires_at: number; last_seen_at: number } | undefined;
+    .get(hash) as { id: number; username: string; role: Role; expires_at: number; last_seen_at: number } | undefined;
   if (!row) return null;
   const now = Date.now();
   if (row.expires_at < now || (row.last_seen_at && now - row.last_seen_at > config.sessionIdleMs)) {
@@ -123,7 +132,8 @@ export function userFromToken(token: string | undefined): SessionUser | null {
   if (now - row.last_seen_at > 60_000) {
     db.prepare('UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?').run(now, hash);
   }
-  return { id: row.id, username: row.username };
+  // The role is read on every request: a change applies to open sessions at once.
+  return { id: row.id, username: row.username, role: row.role };
 }
 
 export function listSessions(userId: number, currentToken: string | undefined): SessionInfo[] {
@@ -158,7 +168,7 @@ export function pruneSessions() {
   );
 }
 
-// ---------------------------------------------------------------- accounts (every account is an administrator)
+// ---------------------------------------------------------------- accounts
 
 export function userCount(): number {
   return (db.prepare('SELECT COUNT(*) AS c FROM users').get() as { c: number }).c;
@@ -173,23 +183,32 @@ export function getUser(id: number): UserRow | undefined {
 }
 
 export function listUsers(): UserInfo[] {
-  return db.prepare('SELECT id, username, created_at FROM users ORDER BY username').all() as unknown as UserInfo[];
+  return db
+    .prepare(
+      `SELECT u.id, u.username, u.role, u.created_at AS createdAt,
+              (SELECT MAX(s.last_seen_at) FROM sessions s WHERE s.user_id = u.id) AS lastSeenAt
+       FROM users u ORDER BY u.username`,
+    )
+    .all()
+    .map((u) => ({ ...(u as unknown as UserInfo) }));
 }
 
-export async function createUser(username: string, password: string) {
-  db.prepare('INSERT INTO users (username, password_hash, created_at) VALUES (?, ?, ?)').run(
-    username,
-    await hashPassword(password),
-    Date.now(),
-  );
+/** Returns the new user's id. */
+export async function createUser(username: string, password: string, role: Role): Promise<number> {
+  const result = db
+    .prepare('INSERT INTO users (username, password_hash, role, created_at) VALUES (?, ?, ?, ?)')
+    .run(username, await hashPassword(password), role, Date.now());
+  return Number(result.lastInsertRowid);
 }
 
-/** The first-run account: returns its id, or null when an account already exists. */
+/** The first-run account (an admin): returns its id, or null when an account already exists. */
 export async function createFirstUser(username: string, password: string): Promise<number | null> {
   const hash = await hashPassword(password);
   // The conditional INSERT makes concurrent first-run setups safe.
   const result = db
-    .prepare('INSERT INTO users (username, password_hash, created_at) SELECT ?, ?, ? WHERE NOT EXISTS (SELECT 1 FROM users)')
+    .prepare(
+      `INSERT INTO users (username, password_hash, role, created_at) SELECT ?, ?, 'admin', ? WHERE NOT EXISTS (SELECT 1 FROM users)`,
+    )
     .run(username, hash, Date.now());
   return Number(result.changes) ? Number(result.lastInsertRowid) : null;
 }
@@ -198,9 +217,132 @@ export async function setPassword(userId: number, password: string) {
   db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(await hashPassword(password), userId);
 }
 
-/** Its sessions go with it (foreign key cascade). */
+/**
+ * Change a user's role, refusing to demote the last administrator (checked in
+ * the same statement, so two concurrent demotions can't both pass).
+ * Returns false when refused.
+ */
+export function setRole(userId: number, role: Role): boolean {
+  const result = db
+    .prepare(
+      `UPDATE users SET role = ? WHERE id = ?
+         AND (? = 'admin' OR role != 'admin' OR (SELECT COUNT(*) FROM users WHERE role = 'admin') > 1)`,
+    )
+    .run(role, userId, role);
+  return Number(result.changes) > 0;
+}
+
+/** Its sessions and pending password resets go with it (foreign key cascade). */
 export function deleteUser(id: number) {
   db.prepare('DELETE FROM users WHERE id = ?').run(id);
+}
+
+// ---------------------------------------------------------------- account links (invitations, password resets)
+
+/** Public link ids: the first hex characters of the token hash. */
+export const LINK_ID_LENGTH = 16;
+
+interface AccountLinkRow {
+  token_hash: string;
+  kind: AccountLinkKind;
+  role: Role | null;
+  user_id: number | null;
+  note: string | null;
+  created_at: number;
+  expires_at: number;
+  username: string | null;
+  created_by_name: string | null;
+}
+
+const LINK_SELECT = `
+  SELECT l.*, u.username, c.username AS created_by_name
+  FROM account_links l
+  LEFT JOIN users u ON u.id = l.user_id
+  LEFT JOIN users c ON c.id = l.created_by`;
+
+const linkInfo = (l: AccountLinkRow): AccountLinkInfo => ({
+  id: l.token_hash.slice(0, LINK_ID_LENGTH),
+  kind: l.kind,
+  role: l.role,
+  username: l.username,
+  note: l.note,
+  createdBy: l.created_by_name,
+  createdAt: l.created_at,
+  expiresAt: l.expires_at,
+});
+
+export type NewAccountLink =
+  | { kind: 'invite'; role: Role; note: string | null }
+  | { kind: 'reset'; userId: number };
+
+/**
+ * Create a one-time link. The token is returned once and only its hash is
+ * stored. A new password reset replaces the user's previous one.
+ */
+export function createAccountLink(link: NewAccountLink, createdBy: number, ttlMs: number) {
+  const token = crypto.randomBytes(32).toString('base64url');
+  const hash = sha256(token);
+  const now = Date.now();
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    if (link.kind === 'reset') db.prepare(`DELETE FROM account_links WHERE kind = 'reset' AND user_id = ?`).run(link.userId);
+    db.prepare(
+      'INSERT INTO account_links (token_hash, kind, role, user_id, note, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    ).run(
+      hash,
+      link.kind,
+      link.kind === 'invite' ? link.role : null,
+      link.kind === 'reset' ? link.userId : null,
+      link.kind === 'invite' ? link.note : null,
+      createdBy,
+      now,
+      now + ttlMs,
+    );
+    db.exec('COMMIT');
+  } catch (err) {
+    if (db.isTransaction) db.exec('ROLLBACK');
+    throw err;
+  }
+  const row = db.prepare(`${LINK_SELECT} WHERE l.token_hash = ?`).get(hash) as unknown as AccountLinkRow;
+  return { token, link: linkInfo(row) };
+}
+
+/** Links that can still be used, newest first. */
+export function listAccountLinks(): AccountLinkInfo[] {
+  return (
+    db.prepare(`${LINK_SELECT} WHERE l.expires_at > ? ORDER BY l.created_at DESC`).all(Date.now()) as unknown as AccountLinkRow[]
+  ).map(linkInfo);
+}
+
+/** A valid (unexpired) link by its secret token. */
+export function findAccountLink(token: string): (AccountLinkInfo & { userId: number | null; tokenHash: string }) | null {
+  if (!token || token.length > 100) return null;
+  const row = db.prepare(`${LINK_SELECT} WHERE l.token_hash = ? AND l.expires_at > ?`).get(sha256(token), Date.now()) as
+    | AccountLinkRow
+    | undefined;
+  return row ? { ...linkInfo(row), userId: row.user_id, tokenHash: row.token_hash } : null;
+}
+
+/**
+ * Use up a link: true for exactly one caller, even with concurrent requests.
+ * Call inside the transaction that applies the link's effect.
+ */
+export function consumeAccountLink(tokenHash: string): boolean {
+  const result = db.prepare('DELETE FROM account_links WHERE token_hash = ? AND expires_at > ?').run(tokenHash, Date.now());
+  return Number(result.changes) > 0;
+}
+
+export function revokeAccountLink(id: string): AccountLinkInfo | null {
+  const row = db
+    .prepare(`${LINK_SELECT} WHERE substr(l.token_hash, 1, ${LINK_ID_LENGTH}) = ?`)
+    .get(id) as AccountLinkRow | undefined;
+  if (!row) return null;
+  db.prepare('DELETE FROM account_links WHERE token_hash = ?').run(row.token_hash);
+  return linkInfo(row);
+}
+
+export function pruneAccountLinks() {
+  db.prepare('DELETE FROM account_links WHERE expires_at < ?').run(Date.now());
 }
 
 export function setSessionCookie(reply: FastifyReply, token: string) {
@@ -216,6 +358,14 @@ export function setSessionCookie(reply: FastifyReply, token: string) {
 declare module 'fastify' {
   interface FastifyRequest {
     user: SessionUser | null;
+  }
+  interface FastifyContextConfig {
+    /**
+     * Least role allowed to call a signed-in route. Defaults to viewer for
+     * reads (GET / HEAD) and operator for everything else, so a new
+     * state-changing route is never open to viewers by accident.
+     */
+    access?: Role;
   }
 }
 
@@ -278,8 +428,24 @@ export function pruneLoginFailures() {
   }
 }
 
+const READ_METHODS = new Set(['GET', 'HEAD']);
+
+export function requiredRole(method: string, access: Role | undefined): Role {
+  return access ?? (READ_METHODS.has(method) ? 'viewer' : 'operator');
+}
+
+/** Signed in, with a role that allows the route (see `access`). */
 export async function requireAuth(request: FastifyRequest, reply: FastifyReply) {
   if (!request.user) {
     return reply.code(401).send({ error: 'Not authenticated' });
+  }
+  const needed = requiredRole(request.method, request.routeOptions.config.access);
+  if (!hasRole(request.user, needed)) {
+    audit(request, {
+      action: 'auth.forbidden',
+      outcome: 'blocked',
+      detail: { route: `${request.method} ${request.routeOptions.url}`, role: request.user.role },
+    });
+    return reply.code(403).send({ error: "Your account isn't allowed to do this" });
   }
 }

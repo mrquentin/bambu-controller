@@ -10,6 +10,15 @@ export const ACCOUNT = {
   password: { minLength: 10, maxLength: 256 },
 };
 
+/** Invitation and password reset links (see AccountLinkInfo). */
+export const ACCOUNT_LINK = {
+  note: { maxLength: 64 },
+  /** Lifetimes an admin can pick for an invitation, in hours. */
+  inviteHours: [1, 24, 72, 168] as const,
+  defaultInviteHours: 72,
+  resetHours: 24,
+};
+
 export const PRINTER = {
   name: { maxLength: 64 },
   serial: { minLength: 6, maxLength: 32 },

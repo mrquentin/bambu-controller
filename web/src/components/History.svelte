@@ -7,6 +7,7 @@
   import { toast, toastError } from '../lib/toast.svelte';
   import { formatDate, t } from '../lib/i18n.svelte';
   import { confirmAction } from '../lib/confirm.svelte';
+  import { can } from '../lib/session.svelte';
 
   /**
    * Statistics and job list, for one printer or (without `printerId`) all of
@@ -166,7 +167,7 @@
                 </td>
                 <td class="small" data-label={t('history.layers')}>{jobProgress(job)}</td>
                 <td class="actions">
-                  {#if !jobOpen(job.status)}
+                  {#if !jobOpen(job.status) && can('operator')}
                     <button class="small ghost" onclick={() => remove(job)} aria-label={t('history.deleteEntry')} title={t('history.deleteEntry')}>✕</button>
                   {/if}
                 </td>

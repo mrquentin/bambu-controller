@@ -59,6 +59,9 @@ const preferencesBody = {
   },
 };
 
+/** Every signed-in user, viewers included, may manage their own devices. */
+const self = { access: 'viewer' as const };
+
 /** Browser push notifications: every route acts on the current user's own devices only. */
 export async function pushRoutes(app: FastifyInstance) {
   app.get('/api/push/key', async () => ({ publicKey: getVapidKeys().publicKey }));
@@ -67,7 +70,7 @@ export async function pushRoutes(app: FastifyInstance) {
 
   app.post<{ Body: { subscription: BrowserSubscription; replaces?: string } }>(
     '/api/push/subscriptions',
-    { schema: { body: subscribeBody }, config: { rateLimit: { max: 20, timeWindow: '1 minute' } } },
+    { schema: { body: subscribeBody }, config: { ...self, rateLimit: { max: 20, timeWindow: '1 minute' } } },
     async (request, reply) => {
       const input = await parseSubscription(request.body.subscription);
       if (typeof input === 'string') {
@@ -83,7 +86,7 @@ export async function pushRoutes(app: FastifyInstance) {
 
   app.put<{ Params: IdParams; Body: { preferences: Partial<PushPreferences> } }>(
     '/api/push/subscriptions/:id',
-    { schema: { params: idParams, body: preferencesBody } },
+    { config: self, schema: { params: idParams, body: preferencesBody } },
     async (request, reply) => {
       const saved = updatePreferences(request.user!.id, Number(request.params.id), request.body.preferences);
       if (!saved) return reply.code(404).send({ error: 'Device not found' });
@@ -91,7 +94,7 @@ export async function pushRoutes(app: FastifyInstance) {
     },
   );
 
-  app.delete<{ Params: IdParams }>('/api/push/subscriptions/:id', { schema: { params: idParams } }, async (request, reply) => {
+  app.delete<{ Params: IdParams }>('/api/push/subscriptions/:id', { config: self, schema: { params: idParams } }, async (request, reply) => {
     const removed = deleteSubscription(request.user!.id, Number(request.params.id));
     if (!removed) return reply.code(404).send({ error: 'Device not found' });
     audit(request, { action: 'push.unsubscribe', detail: { device: removed.id, service: removed.service } });
@@ -100,7 +103,7 @@ export async function pushRoutes(app: FastifyInstance) {
 
   app.post<{ Params: IdParams }>(
     '/api/push/subscriptions/:id/test',
-    { schema: { params: idParams }, config: { rateLimit: { max: 10, timeWindow: '1 minute' } } },
+    { schema: { params: idParams }, config: { ...self, rateLimit: { max: 10, timeWindow: '1 minute' } } },
     async (request, reply) => {
       const result = await sendTest(request.user!.id, Number(request.params.id));
       if (result === null) return reply.code(404).send({ error: 'Device not found' });

@@ -8,6 +8,7 @@
   import { t } from '../lib/i18n.svelte';
   import ConnectionBadge from '../components/ConnectionBadge.svelte';
   import Trans from '../components/Trans.svelte';
+  import { can } from '../lib/session.svelte';
 
   let printers = $state<PrinterSummary[] | null>(null);
   let error = $state<string | null>(null);
@@ -33,9 +34,11 @@
     <h1>{t('nav.printers')}</h1>
     <span class="spacer"></span>
     <a class="btn history-link" href="#/history">{t('nav.history')}</a>
-    <a class="btn primary" href="#/add">
-      + {t('printers.add')}
-    </a>
+    {#if can('admin')}
+      <a class="btn primary" href="#/add">
+        + {t('printers.add')}
+      </a>
+    {/if}
   </div>
 
   {#if error}<div class="alert error">{error}</div>{/if}
@@ -51,7 +54,11 @@
           {#snippet devMode()}<b>{t('term.developerMode')}</b>{/snippet}
         </Trans>
       </p>
-      <a class="btn" href="#/add">{t('printers.addFirst')}</a>
+      {#if can('admin')}
+        <a class="btn" href="#/add">{t('printers.addFirst')}</a>
+      {:else}
+        <p class="small">{t('printers.askAdmin')}</p>
+      {/if}
     </div>
   {:else}
     <div class="grid list">

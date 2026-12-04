@@ -12,6 +12,9 @@
   import EditPrinter from './pages/EditPrinter.svelte';
   import Settings from './pages/Settings.svelte';
   import History from './pages/History.svelte';
+  import Users from './pages/Users.svelte';
+  import AccountLink from './pages/AccountLink.svelte';
+  import { can, session } from './lib/session.svelte';
   import ThemeSwitcher from './components/ThemeSwitcher.svelte';
   import ConfirmDialog from './components/ConfirmDialog.svelte';
   import OfflineBanner from './components/OfflineBanner.svelte';
@@ -55,14 +58,29 @@
     return () => authEvents.removeEventListener('unauthorized', onUnauthorized);
   });
 
+  // Before the DOM updates, so pages see the role from their first render.
+  $effect.pre(() => {
+    session.user = auth.user;
+  });
+
   const detail = $derived(printerRoute(route.path));
   const edit = $derived(match('/printer/:id/edit', route.path));
+  // Invitation / password reset links work whether or not someone is signed in.
+  const link = $derived(match('/link/:token', route.path));
+
+  async function linkUsed() {
+    await refreshAuth();
+    navigate('/');
+  }
 </script>
 
 <OfflineBanner />
 
 {#if auth.loading}
   <div class="empty">{t('common.loading')}</div>
+{:else if link}
+  <div class="corner"><ThemeSwitcher /></div>
+  {#key link.token}<AccountLink token={link.token} signedInAs={auth.user?.username ?? null} onDone={linkUsed} />{/key}
 {:else if !auth.user}
   <div class="corner"><ThemeSwitcher /></div>
   <Login setup={auth.setupRequired} onAuthenticated={refreshAuth} />
@@ -75,6 +93,7 @@
     <span class="spacer"></span>
     <ThemeSwitcher />
     <a class="btn small nav-history" href="#/history">{t('nav.history')}</a>
+    {#if can('admin')}<a class="btn small" href="#/users">{t('nav.users')}</a>{/if}
     <a class="btn small" href="#/settings">{t('nav.settings')}</a>
     <span class="muted small user">{auth.user.username}</span>
     <button class="small ghost" onclick={logout}>{t('nav.logout')}</button>
@@ -82,13 +101,15 @@
 
   {#if route.path === '/'}
     <Printers />
-  {:else if route.path === '/add'}
+  {:else if route.path === '/add' && can('admin')}
     <AddPrinter />
+  {:else if route.path === '/users' && can('admin')}
+    <Users user={auth.user} />
   {:else if route.path === '/settings'}
-    <Settings user={auth.user} />
+    <Settings />
   {:else if route.path === '/history'}
     <History />
-  {:else if edit}
+  {:else if edit && can('admin')}
     {#key edit.id}<EditPrinter id={Number(edit.id)} />{/key}
   {:else if detail}
     {#key detail.id}<PrinterDetail id={detail.id} tab={detail.tab} />{/key}

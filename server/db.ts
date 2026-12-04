@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import type { PrinterInfo } from '../shared/api.ts';
+import type { PrinterInfo, Role } from '../shared/api.ts';
 import { config } from './config.ts';
 import { log } from './log.ts';
 import { MigrationError, migrate } from './migrations.ts';
@@ -62,5 +62,6 @@ export interface UserRow {
   id: number;
   username: string;
   password_hash: string;
+  role: Role;
   created_at: number;
 }

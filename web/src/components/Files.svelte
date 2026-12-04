@@ -7,6 +7,7 @@
   import { toast, toastError } from '../lib/toast.svelte';
   import { t } from '../lib/i18n.svelte';
   import { confirmAction } from '../lib/confirm.svelte';
+  import { can } from '../lib/session.svelte';
   import MediaViewer from './MediaViewer.svelte';
   import Trans from './Trans.svelte';
 
@@ -112,10 +113,12 @@
     <h2>{t('files.title')}</h2>
     <div class="row">
       <!-- Disabled while a folder loads: `path` only switches once its listing arrives. -->
-      <label class="btn small" class:disabled={!online || uploading || loading}>
-        {uploading ? t('files.uploading') : t('files.upload')}
-        <input type="file" hidden onchange={upload} disabled={!online || uploading || loading} />
-      </label>
+      {#if can('operator')}
+        <label class="btn small" class:disabled={!online || uploading || loading}>
+          {uploading ? t('files.uploading') : t('files.upload')}
+          <input type="file" hidden onchange={upload} disabled={!online || uploading || loading} />
+        </label>
+      {/if}
       <button class="small" onclick={() => load()} disabled={!online || loading}>
         {loading ? t('common.loading') : t('common.reload')}
       </button>
@@ -164,7 +167,7 @@
               <td class="muted small nowrap">{f.isDirectory ? '' : formatBytes(f.size)}</td>
               <td class="actions">
                 {#if !f.isDirectory}
-                  {#if PROJECT_FILE.test(f.name)}
+                  {#if PROJECT_FILE.test(f.name) && can('operator')}
                     <button class="small primary" onclick={() => (printTarget = joinPath(path, f.name))} disabled={!online}>{t('files.print')}</button>
                   {/if}
                   {#if mediaOf(f.name)}
@@ -172,7 +175,9 @@
                     <button class="small" onclick={() => openViewer(f.name)} title={label} aria-label={label}>▶</button>
                   {/if}
                   <a class="btn small" href="/api/printers/{printerId}/files/download?path={q(joinPath(path, f.name))}" title={t('common.download')} aria-label={t('common.download')}>⬇</a>
-                  <button class="small danger" onclick={() => remove(f)} title={t('common.delete')} aria-label={t('common.delete')}>✕</button>
+                  {#if can('operator')}
+                    <button class="small danger" onclick={() => remove(f)} title={t('common.delete')} aria-label={t('common.delete')}>✕</button>
+                  {/if}
                 {/if}
               </td>
             </tr>
