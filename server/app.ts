@@ -22,6 +22,7 @@ import { mediaRoutes } from './routes/media.ts';
 import { printerRoutes } from './routes/printers.ts';
 import { pushRoutes } from './routes/push.ts';
 import { tokenRoutes } from './routes/tokens.ts';
+import { keyExchangeOptions } from './tls-groups.ts';
 import { ajvOptions, formatValidationError } from './validation.ts';
 
 /** The versioned API (docs/API.md): `/api/v1/<path>` serves the same routes as `/api/<path>`. */
@@ -46,7 +47,7 @@ function bearerToken(header: string | undefined): string | undefined {
 export async function buildApp() {
   const https =
     config.tlsCertFile && config.tlsKeyFile
-      ? { cert: fs.readFileSync(config.tlsCertFile), key: fs.readFileSync(config.tlsKeyFile), minVersion: 'TLSv1.2' as const }
+      ? { cert: fs.readFileSync(config.tlsCertFile), key: fs.readFileSync(config.tlsKeyFile), minVersion: 'TLSv1.2' as const, ...keyExchangeOptions() }
       : null;
 
   const app = Fastify({
