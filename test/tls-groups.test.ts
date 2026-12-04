@@ -14,7 +14,7 @@ async function handshake(clientGroups: string, maxVersion: tls.SecureVersion = '
   const { port } = server.address() as AddressInfo;
   try {
     return await new Promise<string | null>((resolve, reject) => {
-      const socket = tls.connect({ host: '127.0.0.1', port, rejectUnauthorized: false, ecdhCurve: clientGroups, maxVersion }, () => {
+      const socket = tls.connect({ host: '127.0.0.1', port, servername: 'localhost', ca: [pems.cert], ecdhCurve: clientGroups, maxVersion }, () => {
         const version = socket.getProtocol();
         socket.destroy();
         resolve(version);
