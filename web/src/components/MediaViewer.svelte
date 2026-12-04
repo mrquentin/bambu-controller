@@ -15,10 +15,11 @@
   const src = $derived(`/api/printers/${printerId}/files/stream?path=${encodeURIComponent(full)}`);
   const media = $derived(mediaOf(name));
   const kind = $derived(media?.kind ?? null);
-  // X1-series timelapses have a matching thumbnail in /timelapse/thumbnail/<name>.jpg
+  // X1-series timelapses have a matching thumbnail in /timelapse/thumbnail/<name>.jpg.
+  // It has its own endpoint: a second stream request would cancel the video's.
   const poster = $derived(
     dir.startsWith('/timelapse') && kind === 'video'
-      ? `/api/printers/${printerId}/files/stream?path=${encodeURIComponent(
+      ? `/api/printers/${printerId}/timelapses/thumbnail?path=${encodeURIComponent(
           `/timelapse/thumbnail/${name.replace(/\.[^.]+$/, '')}.jpg`,
         )}`
       : undefined,

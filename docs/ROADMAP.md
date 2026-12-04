@@ -59,7 +59,10 @@ Legend: ☐ todo · ◐ in progress · ☑ done
   AMS trays (RFID-tagged Bambu spools follow their tray), usage per slicer filament subtracted
   when a job ends, from the 3mf `slice_info` (the printed share for failed jobs). Trays are
   matched from the app's own start mapping, else the trays seen feeding, else material +
-  nearest color (branch `feat/printing-workflow`). Later: dual-nozzle (H2D) `ams_mapping2`.
+  nearest color (branch `feat/printing-workflow`). Import of the spools already in the AMS
+  (remaining from the AMS's percentage), and newly loaded filament linked to its spool by
+  tag or a unique material + color match, else flagged for the user (branch
+  `feat/ams-spools`). Later: dual-nozzle (H2D) `ams_mapping2`.
 - ☑ **Cost and energy per job**: Settings → Costs (currency, price per kg, kWh price, power
   draw per printer); costs written when a job ends, totals in the statistics (same branch).
 - ☑ **3mf preview before printing**: plate thumbnails and picker, estimated time / filament /
@@ -67,7 +70,7 @@ Legend: ☐ todo · ◐ in progress · ☑ done
   (same branch).
 - ☑ **Timelapse gallery** across printers, each video linked to its history entry by listing
   `/timelapse` at the job's start and end (same branch).
-- ☑ **Navigation dock**: a collapsible right-hand dock (toggle in the top bar) with Printers
+- ☑ **Navigation dock**: a collapsible left-hand dock (toggle in the top bar) with Printers
   (and each printer), History, Filament, Timelapses and Settings (same branch).
 
 ## 4. Monitoring

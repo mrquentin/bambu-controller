@@ -11,7 +11,7 @@ import { getSetting } from '../settings.ts';
 import { HttpError } from '../http-error.ts';
 import { jobUsage } from '../manager.ts';
 import { printerTrays } from '../spools.ts';
-import { forgetTimelapses, printerTimelapses } from '../timelapses.ts';
+import { forgetTimelapses, printerTimelapses, THUMBNAIL_PATH, timelapseThumbnail } from '../timelapses.ts';
 import { TIMELAPSE_DIR } from '../job-usage.ts';
 import { db } from '../db.ts';
 import { idParams, remotePathQuery, type RemotePathQuery } from '../validation.ts';
@@ -197,6 +197,17 @@ export async function fileRoutes(app: FastifyInstance) {
     withPrinter<PrinterRoute & { Querystring: { refresh?: string } }>(async (p, request): Promise<Timelapse[]> => {
       if (p.connection.status !== 'online') throw new HttpError(409, 'The printer is offline');
       return printerTimelapses(p, { refresh: request.query.refresh === '1' });
+    }),
+  );
+
+  app.get(
+    '/api/printers/:id/timelapses/thumbnail',
+    pathSchema,
+    withPrinter<PathRoute>(async (p, request, reply) => {
+      const path = safeRemotePath(request.query.path);
+      if (!THUMBNAIL_PATH.test(path)) throw new HttpError(400, 'Not a timelapse thumbnail');
+      const image = await timelapseThumbnail(p, path);
+      return reply.header('Content-Type', 'image/jpeg').header('Cache-Control', 'private, max-age=86400').send(image);
     }),
   );
 

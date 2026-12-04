@@ -928,6 +928,18 @@ export const en = {
   'timelapses.unlinked': 'Not linked to a print',
   'timelapses.confirmDeleteTitle': 'Delete timelapse?',
   'timelapses.howTo': 'Turn on "Timelapse" when starting a print to record one (P1 and A1 printers need an SD card).',
+  'dock.unknownTrays': { one: '{count} loaded spool not in the inventory', other: '{count} loaded spools not in the inventory' },
+  'filament.importAll': { one: 'Add {count} from the AMS', other: 'Add {count} from the AMS' },
+  'filament.unknownHint': { one: '{count} tray holds filament that is not in the inventory: add it, or pick its spool below.', other: '{count} trays hold filament that is not in the inventory: add them, or pick their spools below.' },
+  'filament.notInInventory': 'Not in the inventory',
+  'filament.addThis': 'Add to inventory',
+  'filament.imported': { one: '{count} spool added', other: '{count} spools added' },
+  'filament.importTitle': 'Add spools from the AMS',
+  'filament.importIntro': 'Each tray becomes a spool of the inventory, in that tray, with the material, color and RFID tag the printer reports. Bambu spools start with what the AMS says is left; others start full.',
+  'filament.importFull': 'unknown amount left: starts full ({grams})',
+  'filament.importLeft': '{percent}% left ≈ {grams}',
+  'filament.importEdit': 'You can set the brand, weight and price of each spool afterwards.',
+  'filament.importCount': { one: 'Add {count} spool', other: 'Add {count} spools' },
 } satisfies Record<string, string | PluralMessage>;
 
 export type MessageKey = keyof typeof en;

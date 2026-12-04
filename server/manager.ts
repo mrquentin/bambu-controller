@@ -8,6 +8,8 @@ import { PrinterConnection } from './bambu/printer.ts';
 import { db, type PrinterRow } from './db.ts';
 import { history } from './history.ts';
 import { JobUsage } from './job-usage.ts';
+import { log } from './log.ts';
+import { TrayWatcher } from './spools.ts';
 import { notifyPrinterEvent } from './notify.ts';
 import { decrypt, encrypt, isEncrypted } from './secrets.ts';
 
@@ -67,7 +69,10 @@ class PrinterManager extends EventEmitter<PrinterManagerEvents> {
     // Its open job is loaded before the first report can arrive.
     await history.watch(connection);
     connection.on('event', (event) => void notifyPrinterEvent(connection.row, event));
-    connection.on('update', () => jobUsage.observe(connection.row.id, connection.state));
+    connection.on('update', () => {
+      jobUsage.observe(connection.row.id, connection.state);
+      trayWatcher.observe(connection.row.id, connection.state);
+    });
     // (Stopped connections send no more reports: this listener goes with them.)
     connection.start();
     this.emit('added', this.printers.get(row.id)!);
@@ -147,6 +152,7 @@ class PrinterManager extends EventEmitter<PrinterManagerEvents> {
   }
 
   private async close({ connection, camera }: ManagedPrinter, options: { removed?: boolean } = {}) {
+    trayWatcher.forget(connection.row.id);
     // Stops listening at once (before stop() reports the disconnection); the writes follow.
     const flushed = history.unwatch(connection.row.id, options);
     connection.stop();
@@ -164,3 +170,6 @@ export const jobUsage = new JobUsage((id) => {
   return managed && { row: managed.connection.row, state: managed.connection.state, files: managed.ftps };
 });
 jobUsage.follow(history);
+
+/** Links filament loaded in the AMS to its spool in the inventory. */
+export const trayWatcher = new TrayWatcher((err) => log.warn({ err: err.message }, 'filament: could not link a loaded spool'));

@@ -163,6 +163,19 @@ describe('spools API', () => {
   });
 });
 
+describe('importing from the AMS', () => {
+  it('adds the loaded trays without a spool, for operators', async () => {
+    const printerId = printer.connection.row.id;
+    assert.equal((await call('viewer', 'POST', '/api/filament/import', { trays: [{ printerId, tray: 1 }] })).statusCode, 403);
+    assert.equal((await call('operator', 'POST', '/api/filament/import', { trays: [] })).statusCode, 400);
+    const res = await call('operator', 'POST', '/api/filament/import', { trays: [{ printerId, tray: 1 }, { printerId, tray: 254 }, { printerId: 999, tray: 0 }] });
+    assert.equal(res.statusCode, 200, res.body);
+    assert.deepEqual(res.json().map((s: { material: string; tray: number; remainingG: number }) => [s.material, s.tray, s.remainingG]), [['PETG', 1, 300]]);
+    const trays = (await call('viewer', 'GET', '/api/filament/trays')).json()[0].trays;
+    assert.equal(trays[1].spool.material, 'PETG');
+  });
+});
+
 describe('cost settings API', () => {
   it('is readable by everyone and changed by admins only', async () => {
     const info = (await call('viewer', 'GET', '/api/costs')).json();
@@ -235,6 +248,18 @@ describe('timelapses API', () => {
         job: { id: job!.id, task: 'Benchy', status: 'finished', startedAt: 1000 },
       },
     ]);
+
+    // Thumbnails load in parallel (queued, not through the single media stream).
+    const thumbUrl = `${base()}/timelapses/thumbnail?path=${encodeURIComponent('/timelapse/thumbnail/video_2026-02-01_08-00-00.jpg')}`;
+    const thumbs = await Promise.all([call('viewer', 'GET', thumbUrl), call('viewer', 'GET', thumbUrl)]);
+    for (const thumb of thumbs) {
+      assert.equal(thumb.statusCode, 200, thumb.body);
+      assert.equal(thumb.headers['content-type'], 'image/jpeg');
+      assert.equal(thumb.rawPayload.length, 16);
+    }
+    // Only thumbnails: this isn't a way around the file permissions.
+    assert.equal((await call('viewer', 'GET', `${base()}/timelapses/thumbnail?path=${encodeURIComponent('/model/Sample.gcode.3mf')}`)).statusCode, 400);
+    assert.equal((await call('viewer', 'GET', `${base()}/timelapses/thumbnail?path=${encodeURIComponent('/timelapse/thumbnail/../../x.jpg')}`)).statusCode, 400);
 
     // Deleting through the file browser shows at once.
     assert.equal((await call('operator', 'DELETE', `${base()}/files?path=${encodeURIComponent('/timelapse/video_2026-02-01_08-00-00.mp4')}`)).statusCode, 200);

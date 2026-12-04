@@ -645,8 +645,18 @@ export interface PrinterTray {
   material: string | null;
   color: string | null;
   remainPercent: number | null;
+  /** Product name the printer reports (e.g. "PLA Basic"), and whether the spool has an RFID tag. */
+  name: string | null;
+  tagged: boolean;
+  /** Net weight of a full spool as the printer reports it (Bambu spools). */
+  reportedWeightG: number | null;
   /** The spool assigned to it in the inventory. */
   spool: Pick<Spool, 'id' | 'name' | 'brand' | 'material' | 'color' | 'remainingG' | 'weightG'> & { pricePerG: number | null } | null;
+}
+
+/** Body of POST /api/filament/import: trays whose filament to add to the inventory. */
+export interface TrayImportRequest {
+  trays: { printerId: number; tray: number }[];
 }
 
 /** GET /api/filament/trays: every printer's trays, for assigning spools. */

@@ -26,7 +26,9 @@
   let filter = $state<number | 'all'>('all');
   let viewer = $state<{ printerId: number; items: string[]; index: number } | null>(null);
 
-  const stream = (printerId: number, path: string) => `/api/printers/${printerId}/files/stream?path=${encodeURIComponent(path)}`;
+  const thumbnailUrl = (printerId: number, path: string) => `/api/printers/${printerId}/timelapses/thumbnail?path=${encodeURIComponent(path)}`;
+  // Thumbnails that failed to load show the placeholder instead of a broken image.
+  let failed = $state(new Set<string>());
 
   async function loadPrinter(section: Section, refresh = false) {
     if (!section.online) return;
@@ -128,8 +130,13 @@
               {@const st = v.job ? jobStatusInfo(v.job.status) : null}
               <article class="video">
                 <button class="thumb" onclick={() => open(s, v)} aria-label={t('files.play')}>
-                  {#if v.thumbnail}
-                    <img src={stream(s.printerId, v.thumbnail)} alt="" loading="lazy" />
+                  {#if v.thumbnail && !failed.has(v.thumbnail)}
+                    <img
+                      src={thumbnailUrl(s.printerId, v.thumbnail)}
+                      alt=""
+                      loading="lazy"
+                      onerror={() => (failed = new Set(failed).add(v.thumbnail!))}
+                    />
                   {:else}
                     <span class="placeholder"><Icon name="film" size={36} /></span>
                   {/if}

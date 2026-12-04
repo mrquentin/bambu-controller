@@ -104,6 +104,7 @@ Commands (`action`, then its fields): `refresh`, `pause`, `resume`, `stop`,
 | GET | `/api/v1/printers/:id/files/project?path=…` | viewer | Print preview of a sliced `.3mf`: plates, estimates, filaments, the printer's trays (`ProjectPreview`) |
 | GET | `/api/v1/printers/:id/files/project/thumbnail?path=…&plate=N` | viewer | A plate's thumbnail (PNG) |
 | GET | `/api/v1/printers/:id/timelapses` | viewer | Timelapse videos with the job each was recorded for (`Timelapse[]`); `?refresh=1` skips the 30 s cache |
+| GET | `/api/v1/printers/:id/timelapses/thumbnail?path=` | viewer | A timelapse's JPEG thumbnail (X1 series, `/timelapse/thumbnail/*.jpg` only), cached in memory |
 
 ### Filament and costs
 
@@ -115,8 +116,13 @@ Commands (`action`, then its fields): `refresh`, `pause`, `resume`, `stop`,
 | PUT | `/api/v1/spools/:id/location` | operator | Put it in a printer's tray (`SpoolLocation`), or `{ printerId: null, tray: null }` to unload it |
 | DELETE | `/api/v1/spools/:id` | operator | Delete a spool (past jobs keep their usage) |
 | GET | `/api/v1/filament/trays` | viewer | Every printer's trays with the spool in each (`PrinterTrays[]`) |
+| POST | `/api/v1/filament/import` | operator | Add the filament loaded in these trays to the inventory, one spool each (`TrayImportRequest`); trays that are empty or already have a spool are skipped |
 | GET | `/api/v1/costs` | viewer | Currency, prices and printer power draw (`CostsInfo`) |
 | PUT | `/api/v1/costs` | admin | Change them (`CostsRequest`); applies to jobs that end afterwards |
+
+When filament is loaded in a tray, the app looks for its spool: by RFID tag, else the spool
+already assigned there if it matches, else the only unplaced spool of the same material and
+color. Without a match the tray stays without a spool until someone picks or imports one.
 
 Trays are numbered like the printer does: AMS unit × 4 + slot (0–15), an AMS HT unit's id
 (128+), 254 for the external spool. Jobs record what they used per slicer filament

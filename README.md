@@ -22,7 +22,8 @@ no cloud, no account, just your printers.
 - 📊 Print history and statistics per printer and overall: every job with its outcome,
   duration (pauses excluded), layers, filament used and cost; success rate and total print time
 - 🧶 Filament inventory: spools (brand, material, color, weight left, price) assigned to AMS
-  trays, Bambu RFID spools followed from tray to tray, usage subtracted at the end of each job
+  trays, Bambu RFID spools followed from tray to tray, usage subtracted at the end of each job;
+  import what the AMS holds in one click, and newly loaded filament is linked to its spool
 - 💶 Job costs: filament (per spool or per kg) and energy (printer power draw × kWh price)
 - 🎞 Timelapse gallery across printers, each video linked to the print it recorded
 - ⊘ Skip objects of a running print: tap parts on the plate image or pick them from a list
