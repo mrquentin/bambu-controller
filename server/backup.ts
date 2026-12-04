@@ -12,7 +12,8 @@ import { log } from './log.ts';
 import { manager } from './manager.ts';
 import { LATEST_VERSION, snapshotDatabase } from './migrations.ts';
 import { replaceVapidKey, storedVapidJwk } from './push.ts';
-import { decrypt, encrypt } from './secrets.ts';
+import { NO_PASSWORD } from './proxy-auth.ts';
+import { decrypt, encrypt, keyedHash } from './secrets.ts';
 import { vapidKeysFromJwk } from './webpush.ts';
 
 /**
@@ -50,7 +51,7 @@ const KEY_CHECK_LABEL = 'bambu-controller backup key check';
 // ---------------------------------------------------------------- tables
 
 /**
- * The columns a backup carries, per table, as of schema 4. A migration that
+ * The columns a backup carries, per table, as of schema 5. A migration that
  * adds or changes a column must update this list too, and keep backups from
  * older schemas (down to MIN_BACKUP_SCHEMA) restorable: fill the new column's
  * default for them before validating, and a new table sets `since` (test/backup-api.test.ts).
@@ -60,6 +61,8 @@ interface Column {
   kind: Kind;
   /** Allowed values (strings). */
   values?: readonly string[];
+  /** First schema version with this column: older backups restore it as NULL. */
+  since?: number;
 }
 interface Table {
   name: string;
@@ -86,8 +89,17 @@ const TABLES = {
       role: { kind: 'str', values: ROLES },
       email: strOrNull,
       created_at: int,
+      // Two-factor key in plain text inside the (encrypted) payload; encrypted
+      // again under APP_SECRET on restore. A setup in progress isn't kept.
+      totp_secret: { kind: 'str?', since: 5 },
+      totp_last_step: { kind: 'int?', since: 5 },
+      totp_enabled_at: { kind: 'int?', since: 5 },
     },
-    check: (row) => (String(row.password_hash).startsWith('scrypt$') ? null : 'unknown password hash format'),
+    check: (row) => {
+      const hash = String(row.password_hash);
+      if (!hash.startsWith('scrypt$') && hash !== NO_PASSWORD) return 'unknown password hash format';
+      return (row.totp_secret === null) === (row.totp_enabled_at === null) ? null : 'incomplete two-factor settings';
+    },
   },
   printers: {
     name: 'printers',
@@ -144,6 +156,16 @@ const TABLES = {
     },
     check: (row) => (/^[0-9a-f]{64}$/.test(String(row.token_hash)) ? null : 'bad token hash'),
   },
+  recoveryCodes: {
+    name: 'recovery_codes',
+    since: 5,
+    // Keyed hashes under APP_SECRET (secrets.ts keyedHash): they only restore
+    // on a server with the same secret (see recoveryKeyId).
+    columns: {
+      user_id: int,
+      code_hash: str,
+    },
+  },
   pushSubscriptions: {
     name: 'push_subscriptions',
     columns: {
@@ -180,13 +202,20 @@ interface BackupData {
   printJobs: Row[];
   pushSubscriptions: Row[];
   apiTokens: Row[];
+  recoveryCodes: Row[];
+  /**
+   * Fingerprint of the key recovery codes are hashed under: when it differs
+   * from this server's (another APP_SECRET), the codes can't be checked and are
+   * left out of the restore. Null before schema 5.
+   */
+  recoveryKeyId: string | null;
   /** The push (VAPID) key pair the subscriptions are bound to. */
   vapidKey: crypto.JsonWebKey | null;
 }
 
 const TABLE_KEYS = Object.keys(TABLES) as TableKey[];
 /** Restore order (foreign keys: users and printers before the rows that point at them). */
-const INSERT_ORDER: TableKey[] = ['users', 'printers', 'printJobs', 'pushSubscriptions', 'apiTokens'];
+const INSERT_ORDER: TableKey[] = ['users', 'printers', 'printJobs', 'pushSubscriptions', 'apiTokens', 'recoveryCodes'];
 const MAX_STRING = 64 * 1024;
 
 const countsOf = (data: BackupData): BackupCounts => ({
@@ -260,17 +289,22 @@ export function passphraseProblem(passphrase: string): string | null {
 
 // ---------------------------------------------------------------- export
 
+/** Identifies this server's recovery code key without revealing it. */
+const recoveryKeyId = () => keyedHash('backup-recovery-key-id', '');
+
 function readData(): BackupData {
   const select = (key: TableKey) =>
-    db.prepare(`SELECT ${Object.keys(TABLES[key].columns).join(', ')} FROM ${TABLES[key].name} ORDER BY id`).all() as Row[];
+    db.prepare(`SELECT ${Object.keys(TABLES[key].columns).join(', ')} FROM ${TABLES[key].name} ORDER BY 1, 2`).all() as Row[];
   const vapidKey = storedVapidJwk();
   return {
-    users: select('users'),
+    users: select('users').map((u) => ({ ...u, totp_secret: u.totp_secret === null ? null : decrypt(String(u.totp_secret)) })),
     printers: select('printers').map((p) => ({ ...p, access_code: decrypt(String(p.access_code)) })),
     printJobs: select('printJobs'),
     // Subscriptions are bound to the VAPID key: without it they are worthless.
     pushSubscriptions: vapidKey ? select('pushSubscriptions') : [],
     apiTokens: select('apiTokens'),
+    recoveryCodes: select('recoveryCodes'),
+    recoveryKeyId: recoveryKeyId(),
     vapidKey,
   };
 }
@@ -398,9 +432,14 @@ export function parseBackupFile(raw: Buffer): BackupFile {
   };
 }
 
-function validRow(table: Table, value: unknown, where: string): Row {
-  const row = exactKeys(value, Object.keys(table.columns), where);
+function validRow(table: Table, value: unknown, where: string, schemaVersion: number): Row {
+  const present = Object.keys(table.columns).filter((name) => schemaVersion >= (table.columns[name]!.since ?? 0));
+  const row = exactKeys(value, present, where);
   for (const [name, column] of Object.entries(table.columns)) {
+    if (!present.includes(name)) {
+      row[name] = null;
+      continue;
+    }
     const v = row[name];
     const nullable = column.kind.endsWith('?');
     if (v === null && nullable) continue;
@@ -417,7 +456,8 @@ function validRow(table: Table, value: unknown, where: string): Row {
 function validData(value: unknown, schemaVersion: number): BackupData {
   // Tables added after the backup's schema are absent from it and restore empty.
   const present = TABLE_KEYS.filter((key) => schemaVersion >= ((TABLES[key] as Table).since ?? 0));
-  const data = exactKeys(value, [...present, 'vapidKey'], 'the data');
+  const hasKeyId = schemaVersion >= (TABLES.recoveryCodes.since ?? 0);
+  const data = exactKeys(value, [...present, ...(hasKeyId ? ['recoveryKeyId'] : []), 'vapidKey'], 'the data');
   const out = {} as BackupData;
   for (const key of TABLE_KEYS) {
     if (!present.includes(key)) {
@@ -426,8 +466,10 @@ function validData(value: unknown, schemaVersion: number): BackupData {
     }
     const rows = data[key];
     if (!Array.isArray(rows)) throw invalid(`${key} must be a list`);
-    out[key] = rows.map((row, i) => validRow(TABLES[key], row, `${key}[${i}]`));
+    out[key] = rows.map((row, i) => validRow(TABLES[key], row, `${key}[${i}]`, schemaVersion));
   }
+  if (hasKeyId && typeof data.recoveryKeyId !== 'string') throw invalid('bad recovery key id');
+  out.recoveryKeyId = hasKeyId ? (data.recoveryKeyId as string) : null;
   if (!out.users.some((u) => u.role === 'admin')) throw invalid('it has no administrator account');
   if (data.vapidKey === null) {
     if (out.pushSubscriptions.length) throw invalid('push subscriptions without their key');
@@ -484,16 +526,28 @@ function replaceData(data: BackupData) {
   db.exec('BEGIN IMMEDIATE');
   try {
     // Children first; the audit log is kept (it belongs to this server).
-    for (const table of ['sessions', 'account_links', 'api_tokens', 'push_subscriptions', 'print_jobs', 'printers', 'users']) {
+    for (const table of [
+      'sessions', 'account_links', 'login_challenges', 'recovery_codes', 'api_tokens', 'push_subscriptions', 'print_jobs', 'printers', 'users',
+    ]) {
       db.exec(`DELETE FROM ${table}`);
     }
+    // Recovery codes hashed under another APP_SECRET can never match: leave them out.
+    const keepCodes = data.recoveryKeyId === recoveryKeyId();
+    if (!keepCodes && data.recoveryCodes.length) {
+      log.warn('backup restore: recovery codes were made under another APP_SECRET and were not restored');
+    }
     for (const key of INSERT_ORDER) {
+      if (key === 'recoveryCodes' && !keepCodes) continue;
       const columns = Object.keys(TABLES[key].columns);
       const insert = db.prepare(
         `INSERT INTO ${TABLES[key].name} (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`,
       );
       for (const row of data[key]) {
-        const values = columns.map((c) => (key === 'printers' && c === 'access_code' ? encrypt(String(row[c])) : row[c]!));
+        const values = columns.map((c) =>
+          ((key === 'printers' && c === 'access_code') || (key === 'users' && c === 'totp_secret')) && row[c] !== null
+            ? encrypt(String(row[c]))
+            : row[c]!,
+        );
         insert.run(...values);
       }
     }

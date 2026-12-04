@@ -33,6 +33,11 @@ services:
       # SMTP_PASSWORD: ${SMTP_PASSWORD}
       # SMTP_FROM: "Bambu Controller <printers@example.com>"
       # PUBLIC_URL: https://printers.example.com
+      # Optional sign-in by a reverse proxy (Authelia, Authentik…); see README:
+      # AUTH_PROXY_HEADER: Remote-User
+      # AUTH_PROXY_TRUSTED: 172.18.0.0/16   # the proxy's address(es), required
+      # AUTH_PROXY_AUTO_CREATE: "true"
+      # AUTH_PROXY_DEFAULT_ROLE: viewer
     volumes:
       - ./data:/data
     # Container hardening

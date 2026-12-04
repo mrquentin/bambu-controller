@@ -1,5 +1,7 @@
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
+import { ROLES, type Role } from '../shared/api.ts';
 
 const env = process.env;
 
@@ -157,6 +159,91 @@ function smtp(publicUrl: string | null): SmtpConfig | null {
   return { host, port: num('SMTP_PORT', 587, 1), tls, user, password, from };
 }
 
+export interface ProxyAuthConfig {
+  /** Header naming the signed-in user (lower case, as Node exposes headers), e.g. remote-user. */
+  header: string;
+  /** Proxy addresses or CIDR ranges allowed to set the headers, normalized ("10.0.0.0/8", "::1/128"). */
+  trusted: string[];
+  /** Create an account for an unknown user name (otherwise only existing accounts sign in). */
+  autoCreate: boolean;
+  /** Role of the accounts it creates, unless groups decide (AUTH_PROXY_GROUPS_HEADER). */
+  defaultRole: Role;
+  emailHeader: string | null;
+  groupsHeader: string | null;
+  /** Group names giving each role; with a groups header, the role follows them at every request. */
+  roleGroups: Record<Role, string[]>;
+}
+
+const HEADER_NAME = /^[A-Za-z0-9][A-Za-z0-9-]*$/;
+/** Headers a proxy must never be trusted for: they carry the request itself. */
+const RESERVED_HEADERS = new Set(['host', 'cookie', 'authorization', 'content-type', 'content-length', 'x-requested-with']);
+
+function headerName(name: string): string | null {
+  const value = optional(name);
+  if (value === null) return null;
+  if (!HEADER_NAME.test(value) || RESERVED_HEADERS.has(value.toLowerCase())) {
+    throw new Error(`Invalid ${name}="${value}" (expected a header name such as Remote-User)`);
+  }
+  return value.toLowerCase();
+}
+
+/** "10.0.0.5", "10.0.0.0/8", "fd00::/8" → normalized CIDR; throws on anything else. */
+export function parseCidr(entry: string): string {
+  const [address = '', prefix, extra] = entry.split('/');
+  const family = net.isIP(address);
+  const max = family === 4 ? 32 : 128;
+  const bits = prefix === undefined ? max : /^\d{1,3}$/.test(prefix) ? Number(prefix) : NaN;
+  if (!family || extra !== undefined || !(bits >= 0 && bits <= max)) {
+    throw new Error(`Invalid AUTH_PROXY_TRUSTED entry "${entry}" (expected an IP address or CIDR range, e.g. 172.18.0.0/16)`);
+  }
+  if (bits === 0) throw new Error(`AUTH_PROXY_TRUSTED must not trust every address ("${entry}"): list your proxy's address`);
+  return `${address.toLowerCase()}/${bits}`;
+}
+
+const listOf = (value: string | null) => (value ?? '').split(/[\s,]+/).filter(Boolean);
+
+/**
+ * Reverse-proxy forward-auth (Authelia, Authentik…): off unless
+ * AUTH_PROXY_HEADER is set, and then only requests coming straight from an
+ * AUTH_PROXY_TRUSTED address may name the user.
+ */
+function proxyAuth(): ProxyAuthConfig | null {
+  const header = headerName('AUTH_PROXY_HEADER');
+  const others = [
+    'AUTH_PROXY_TRUSTED', 'AUTH_PROXY_AUTO_CREATE', 'AUTH_PROXY_DEFAULT_ROLE', 'AUTH_PROXY_EMAIL_HEADER',
+    'AUTH_PROXY_GROUPS_HEADER', 'AUTH_PROXY_ADMIN_GROUPS', 'AUTH_PROXY_OPERATOR_GROUPS', 'AUTH_PROXY_VIEWER_GROUPS',
+  ];
+  if (!header) {
+    const set = others.filter((name) => optional(name) !== null);
+    if (set.length) throw new Error(`${set.join(', ')} need${set.length === 1 ? 's' : ''} AUTH_PROXY_HEADER`);
+    return null;
+  }
+  const trusted = listOf(optional('AUTH_PROXY_TRUSTED')).map(parseCidr);
+  if (!trusted.length) {
+    throw new Error("AUTH_PROXY_TRUSTED is required with AUTH_PROXY_HEADER: the reverse proxy's IP address(es) or CIDR range(s)");
+  }
+  const defaultRole = str('AUTH_PROXY_DEFAULT_ROLE', 'viewer') as Role;
+  if (!ROLES.includes(defaultRole)) {
+    throw new Error(`Invalid AUTH_PROXY_DEFAULT_ROLE="${defaultRole}" (expected ${ROLES.join(', ')})`);
+  }
+  const emailHeader = headerName('AUTH_PROXY_EMAIL_HEADER');
+  const groupsHeader = headerName('AUTH_PROXY_GROUPS_HEADER');
+  const roleGroups = {
+    admin: listOf(optional('AUTH_PROXY_ADMIN_GROUPS')),
+    operator: listOf(optional('AUTH_PROXY_OPERATOR_GROUPS')),
+    viewer: listOf(optional('AUTH_PROXY_VIEWER_GROUPS')),
+  };
+  const anyGroup = Object.values(roleGroups).some((g) => g.length);
+  if (anyGroup && !groupsHeader) throw new Error('AUTH_PROXY_*_GROUPS need AUTH_PROXY_GROUPS_HEADER');
+  if (groupsHeader && !anyGroup) {
+    throw new Error('AUTH_PROXY_GROUPS_HEADER needs at least one of AUTH_PROXY_ADMIN_GROUPS, AUTH_PROXY_OPERATOR_GROUPS, AUTH_PROXY_VIEWER_GROUPS');
+  }
+  for (const [name, value] of [['AUTH_PROXY_EMAIL_HEADER', emailHeader], ['AUTH_PROXY_GROUPS_HEADER', groupsHeader]] as const) {
+    if (value === header) throw new Error(`${name} must differ from AUTH_PROXY_HEADER`);
+  }
+  return { header, trusted, autoCreate: bool('AUTH_PROXY_AUTO_CREATE'), defaultRole, emailHeader, groupsHeader, roleGroups };
+}
+
 const tlsCertFile = optional('TLS_CERT_FILE');
 const publicUrlValue = publicUrl();
 const tlsKeyFile = optional('TLS_KEY_FILE');
@@ -198,6 +285,8 @@ export const config = {
   publicUrl: publicUrlValue,
   /** Outgoing email; null = no email features (admins hand out links themselves). */
   smtp: smtp(publicUrlValue),
+  /** Sign-in by a reverse proxy's header; null = off. */
+  proxyAuth: proxyAuth(),
   /** Static frontend build. */
   webDist: path.resolve(import.meta.dirname, '../web/dist'),
 };

@@ -198,6 +198,40 @@ export const migrations: readonly Migration[] = [
       `);
     },
   },
+  {
+    version: 5,
+    description: 'two-factor authentication',
+    up(db) {
+      db.exec(`
+        -- TOTP (see totp.ts). Keys are encrypted like printer access codes. A
+        -- pending key waits for its first code before it is turned on;
+        -- totp_last_step is the time step of the last accepted code (each code
+        -- works once).
+        ALTER TABLE users ADD COLUMN totp_secret TEXT;
+        ALTER TABLE users ADD COLUMN totp_pending_secret TEXT;
+        ALTER TABLE users ADD COLUMN totp_last_step INTEGER;
+        ALTER TABLE users ADD COLUMN totp_enabled_at INTEGER;
+
+        -- One-time recovery codes, as keyed hashes (secrets.ts keyedHash).
+        CREATE TABLE recovery_codes (
+          user_id   INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          code_hash TEXT    NOT NULL,
+          PRIMARY KEY (user_id, code_hash)
+        ) WITHOUT ROWID;
+
+        -- Sign-ins whose password was right, waiting for the second factor.
+        -- Only the token hash is stored.
+        CREATE TABLE login_challenges (
+          token_hash TEXT    PRIMARY KEY,
+          user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          created_at INTEGER NOT NULL,
+          expires_at INTEGER NOT NULL,
+          attempts   INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX login_challenges_expires ON login_challenges(expires_at);
+      `);
+    },
+  },
 ];
 
 export const LATEST_VERSION = migrations.at(-1)?.version ?? 0;

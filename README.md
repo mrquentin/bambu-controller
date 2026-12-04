@@ -98,6 +98,59 @@ Without SMTP, "Forgot password?" tells users to ask an administrator.
 
 Accounts that existed before roles were introduced are admins.
 
+#### Two-factor authentication
+
+Each user can turn on two-factor authentication in **Settings → Two-factor authentication**:
+scan the QR code with an authenticator app (Aegis, 2FAS, Google Authenticator, 1Password…),
+enter the code it shows, and save the 10 one-time recovery codes. Signing in then takes the
+password, then a 6-digit code (or a recovery code) within 5 minutes.
+
+- Codes are standard TOTP (RFC 6238: SHA-1, 6 digits, 30 s), accepted one step either side
+  of the current one for clock drift. Each code works once, and wrong codes count towards the
+  same lockout as wrong passwords; after 5 wrong codes the password has to be entered again.
+- The key is encrypted at rest with `APP_SECRET` like printer access codes; recovery codes
+  are stored as keyed hashes only.
+- Turning it off, or replacing the recovery codes, needs the password and a code.
+- An admin can **Reset 2FA** for another user who lost their phone and recovery codes
+  (Settings → Users); that account then signs in with its password alone.
+
+#### Signing in through a reverse proxy (forward-auth)
+
+If a reverse proxy already signs users in (Authelia, Authentik, oauth2-proxy…), the app can
+trust the user name it passes in a header instead of asking for a password:
+
+```bash
+AUTH_PROXY_HEADER=Remote-User            # header with the user name
+AUTH_PROXY_TRUSTED=172.18.0.0/16         # the proxy's address(es) or CIDR range(s): required
+AUTH_PROXY_AUTO_CREATE=true              # optional: create unknown users (default: off)
+AUTH_PROXY_DEFAULT_ROLE=viewer           # optional: their role (default: viewer)
+AUTH_PROXY_EMAIL_HEADER=Remote-Email     # optional: address for created accounts
+AUTH_PROXY_GROUPS_HEADER=Remote-Groups   # optional: role from groups, see below
+AUTH_PROXY_ADMIN_GROUPS=printer-admins
+AUTH_PROXY_OPERATOR_GROUPS=makers
+AUTH_PROXY_VIEWER_GROUPS=family
+```
+
+- The header is used **only when the connection comes straight from an
+  `AUTH_PROXY_TRUSTED` address** (the TCP peer, not `X-Forwarded-For`). From anywhere else it
+  is ignored (and logged): the normal sign-in page applies. Make sure clients can't reach
+  the app without going through the proxy, and that the proxy removes or overwrites the
+  header on incoming requests (forward-auth setups normally overwrite it with the signed-in
+  user).
+- The header names an account by its username. Unknown names are refused unless
+  `AUTH_PROXY_AUTO_CREATE=true`, which creates the account without a password (an admin can
+  send it a reset link to add one). Existing accounts keep their role, unless groups are used.
+- With `AUTH_PROXY_GROUPS_HEADER`, the role follows the groups on every request (highest
+  match wins; groups separated by `,` or `|`), and users in none of the listed groups are
+  refused. The last admin is never demoted.
+- Sessions, sign-out and two-factor authentication are then the proxy's job: the account
+  menu has no *Log out* for these requests. Password sign-in keeps working for direct access.
+- Misconfiguration (header without `AUTH_PROXY_TRUSTED`, an invalid address, `0.0.0.0/0`,
+  unknown role…) stops startup with a message.
+- Example (Authelia with Traefik/Caddy/nginx forward-auth): the proxy forwards
+  `Remote-User`, `Remote-Email` and `Remote-Groups`; Authentik's proxy outpost sends
+  `X-authentik-username`, `X-authentik-email` and `X-authentik-groups`.
+
 ### Notifications
 
 Settings → **Notifications** → *Enable on this device* turns on push notifications for that
@@ -238,6 +291,13 @@ GitHub Release, then builds, scans, pushes and attests the image. Repository pol
 | `SMTP_USER` / `SMTP_PASSWORD` | — | SMTP login; `SMTP_PASSWORD_FILE` reads the password from a file |
 | `SMTP_FROM` | — | sender, e.g. `Bambu Controller <printers@example.com>` |
 | `PUBLIC_URL` | — | address of the app (`https://host[:port]`), used for links in emails |
+| `AUTH_PROXY_HEADER` | — | sign in by a reverse proxy's header (e.g. `Remote-User`); needs `AUTH_PROXY_TRUSTED` |
+| `AUTH_PROXY_TRUSTED` | — | proxy IP addresses / CIDR ranges allowed to set it, comma- or space-separated |
+| `AUTH_PROXY_AUTO_CREATE` | `false` | create accounts for unknown user names |
+| `AUTH_PROXY_DEFAULT_ROLE` | `viewer` | role of created accounts (`viewer`, `operator`, `admin`) |
+| `AUTH_PROXY_EMAIL_HEADER` | — | header with the email of created accounts (e.g. `Remote-Email`) |
+| `AUTH_PROXY_GROUPS_HEADER` | — | header with the user's groups (e.g. `Remote-Groups`); the role then follows them |
+| `AUTH_PROXY_ADMIN_GROUPS` / `AUTH_PROXY_OPERATOR_GROUPS` / `AUTH_PROXY_VIEWER_GROUPS` | — | groups giving each role (comma-separated) |
 
 #### Secrets from files (`APP_SECRET_FILE`)
 
@@ -265,12 +325,14 @@ for findings, fixes, accepted risks, monitoring and the incident-response runboo
   number (can be disabled per printer for models with a different CA).
 - Access codes are encrypted at rest (AES-256-GCM) and never sent to the browser.
 - Strict CSP and security headers, CSRF protection, rate limiting, account lockout, password
-  policy, idle session timeout, session revocation and a security audit log (Settings).
+  policy, optional two-factor authentication (TOTP), idle session timeout, session revocation
+  and a security audit log (Settings).
 - API tokens are stored hashed, capped by their owner's current role, can't manage accounts or
   other tokens, and can expire or be revoked at any time.
 - Printer addresses are restricted to the local network; uploads are limited to `.3mf`/`.gcode`.
 - Every user has full control over every printer. Don't expose the app to the internet
-  without HTTPS (and ideally a reverse proxy with SSO/MFA in front).
+  without HTTPS (and ideally two-factor authentication, or a reverse proxy with SSO/MFA in
+  front: see forward-auth above).
 
 Report security issues privately to the maintainer rather than in public issues.
 

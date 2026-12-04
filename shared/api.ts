@@ -18,6 +18,38 @@ export interface AuthState {
   user: SessionUser | null;
   /** Email is set up (SMTP_HOST): "Forgot password?" and emailed links are available. */
   mail: boolean;
+  /** Signed in by the reverse proxy (AUTH_PROXY_HEADER): signing out happens there. */
+  proxy: boolean;
+}
+
+/**
+ * Answer to POST /api/auth/login. With two-factor authentication on, the
+ * password alone doesn't sign in: the `challenge` goes back with the code to
+ * POST /api/auth/login/2fa within a few minutes.
+ */
+export type LoginResult = { ok: true } | { twoFactor: true; challenge: string; expiresAt: number };
+
+/** The signed-in user's two-factor authentication (GET /api/auth/2fa). */
+export interface TwoFactorStatus {
+  enabled: boolean;
+  enabledAt: number | null;
+  /** Unused recovery codes. */
+  recoveryCodesLeft: number;
+}
+
+/** A new authenticator key, waiting for its first code (POST /api/auth/2fa/setup). */
+export interface TwoFactorSetup {
+  /** Base32, for typing into an authenticator app. */
+  secret: string;
+  /** otpauth:// URI, the content of the QR code. */
+  uri: string;
+  /** The URI as an SVG QR code. */
+  qrSvg: string;
+}
+
+/** Recovery codes: shown once, when created. */
+export interface RecoveryCodes {
+  recoveryCodes: string[];
 }
 
 /**
@@ -47,6 +79,8 @@ export interface UserInfo {
   role: Role;
   email: string | null;
   createdAt: number;
+  /** Two-factor authentication is on. */
+  twoFactor: boolean;
   /** Most recent activity of any of the user's sessions; null when signed out everywhere. */
   lastSeenAt: number | null;
 }

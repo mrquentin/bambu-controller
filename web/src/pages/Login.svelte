@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { LoginResult } from '../../../shared/api.ts';
   import { ACCOUNT } from '../../../shared/forms.ts';
   import { api } from '../lib/api';
   import { i18n, t } from '../lib/i18n.svelte';
@@ -15,6 +16,11 @@
   let error = $state<string | null>(null);
   let busy = $state(false);
 
+  /** Second step (two-factor authentication on): the challenge from the password step. */
+  let challenge = $state<string | null>(null);
+  let code = $state('');
+  let recovery = $state(false);
+
   async function submit(event: SubmitEvent) {
     event.preventDefault();
     error = null;
@@ -24,13 +30,42 @@
     }
     busy = true;
     try {
-      await api(setup ? '/api/auth/setup' : '/api/auth/login', { body: { username, password } });
+      const result = await api<LoginResult>(setup ? '/api/auth/setup' : '/api/auth/login', { body: { username, password } });
+      if ('twoFactor' in result) {
+        challenge = result.challenge;
+        code = '';
+        recovery = false;
+        password = '';
+        return;
+      }
       onAuthenticated();
     } catch (err) {
       error = (err as Error).message;
     } finally {
       busy = false;
     }
+  }
+
+  async function submitCode(event: SubmitEvent) {
+    event.preventDefault();
+    error = null;
+    busy = true;
+    try {
+      await api('/api/auth/login/2fa', { body: { challenge, code: code.trim() } });
+      onAuthenticated();
+    } catch (err) {
+      error = (err as Error).message;
+      code = '';
+      // Expired or too many wrong codes: back to the password.
+      if ((err as { status?: number }).status === 401) challenge = null;
+    } finally {
+      busy = false;
+    }
+  }
+
+  function cancelCode() {
+    challenge = null;
+    error = null;
   }
 
   async function requestReset(event: SubmitEvent) {
@@ -54,7 +89,39 @@
   }
 </script>
 
-{#if forgot}
+{#if challenge}
+<div class="wrap">
+  <form class="card stack" onsubmit={submitCode}>
+    <div class="row">
+      <img src="/favicon.svg" alt="" width="36" height="36" />
+      <div>
+        <h1>Bambu Controller</h1>
+        <div class="muted small">{t('login.twoFactorTitle')}</div>
+      </div>
+    </div>
+    <p class="muted small" style="margin:0">{recovery ? t('login.recoveryHint') : t('login.codeHint')}</p>
+    {#if recovery}
+      <label class="field">
+        {t('twoFactor.recoveryCode')}
+        <!-- svelte-ignore a11y_autofocus -->
+        <input bind:value={code} autocomplete="off" autocapitalize="characters" spellcheck="false" required maxlength="32" placeholder="xxxx-xxxx-xxxx" autofocus />
+      </label>
+    {:else}
+      <label class="field">
+        {t('twoFactor.code')}
+        <!-- svelte-ignore a11y_autofocus -->
+        <input bind:value={code} inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]*" required maxlength="7" placeholder="123456" autofocus />
+      </label>
+    {/if}
+    {#if error}<div class="alert error">{error}</div>{/if}
+    <button class="primary" type="submit" disabled={busy}>{busy ? t('login.pleaseWait') : t('login.verify')}</button>
+    <button type="button" class="link" onclick={() => ((recovery = !recovery), (code = ''), (error = null))}>
+      {recovery ? t('login.useApp') : t('login.useRecovery')}
+    </button>
+    <button type="button" class="link" onclick={cancelCode}>{t('forgot.back')}</button>
+  </form>
+</div>
+{:else if forgot}
 <div class="wrap">
   <form class="card stack" onsubmit={requestReset}>
     <div class="row">

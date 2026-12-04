@@ -4,6 +4,7 @@ import { pruneAccountLinks, pruneLoginFailures, pruneSessions } from './auth.ts'
 import { buildApp } from './app.ts';
 import { config } from './config.ts';
 import { manager } from './manager.ts';
+import { pruneLoginChallenges } from './two-factor.ts';
 
 const app = await buildApp();
 
@@ -11,6 +12,7 @@ manager.init();
 const housekeeping = () => {
   pruneSessions();
   pruneAccountLinks();
+  pruneLoginChallenges();
   pruneAudit();
   pruneLoginFailures();
   pruneApiTokens();
@@ -30,6 +32,13 @@ const shutdown = async () => {
 };
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
+
+if (config.proxyAuth) {
+  app.log.info(
+    `Reverse-proxy sign-in on: ${config.proxyAuth.header} header trusted from ${config.proxyAuth.trusted.join(', ')}` +
+      (config.proxyAuth.autoCreate ? ` (new accounts: ${config.proxyAuth.defaultRole})` : ''),
+  );
+}
 
 app.log.info(`Bambu Controller ${config.version}`);
 await app.listen({ port: config.port, host: config.host });

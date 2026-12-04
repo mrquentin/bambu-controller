@@ -273,6 +273,25 @@ test('version 4: API tokens are constrained and go with their owner', () => {
   assert.equal((db.prepare('SELECT COUNT(*) AS n FROM api_tokens').get() as { n: number }).n, 0);
 });
 
+test('version 5: two-factor columns start off, codes and challenges go with their user', () => {
+  const { db } = tempDb();
+  assert.equal(migrate(db, {}, migrations.filter((m) => m.version <= 3)), 3);
+  db.prepare(`INSERT INTO users (id, username, password_hash, created_at) VALUES (1, 'admin', 'hash', 100)`).run();
+  assert.equal(migrate(db, {}, migrations.filter((m) => m.version <= 5)), 5);
+
+  assert.deepEqual(
+    { ...db.prepare('SELECT totp_secret, totp_pending_secret, totp_last_step, totp_enabled_at FROM users WHERE id = 1').get() },
+    { totp_secret: null, totp_pending_secret: null, totp_last_step: null, totp_enabled_at: null },
+  );
+  db.prepare(`INSERT INTO recovery_codes (user_id, code_hash) VALUES (1, 'h1'), (1, 'h2')`).run();
+  assert.throws(() => db.prepare(`INSERT INTO recovery_codes (user_id, code_hash) VALUES (1, 'h1')`).run(), /UNIQUE/);
+  db.prepare(`INSERT INTO login_challenges (token_hash, user_id, created_at, expires_at) VALUES ('t', 1, 0, 1)`).run();
+  db.exec('PRAGMA foreign_keys = ON');
+  db.prepare('DELETE FROM users WHERE id = 1').run();
+  assert.equal((db.prepare('SELECT COUNT(*) AS n FROM recovery_codes').get() as { n: number }).n, 0);
+  assert.equal((db.prepare('SELECT COUNT(*) AS n FROM login_challenges').get() as { n: number }).n, 0);
+});
+
 test('a database newer than the code is refused', () => {
   const { db } = tempDb();
   migrate(db);
