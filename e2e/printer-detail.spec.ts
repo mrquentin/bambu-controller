@@ -51,7 +51,14 @@ test.describe('printer page', () => {
       buffer: Buffer.from('; e2e upload\nG28\nG1 X10 Y10 F3000\n'),
     });
     await expect(page.getByText('Uploaded e2e-cube.gcode')).toBeVisible();
-    await expect(files.getByRole('cell', { name: 'e2e-cube.gcode' })).toBeVisible();
+    await expect(files.getByRole('cell', { name: 'e2e-cube.gcode', exact: true })).toBeVisible();
+
+    // Selecting files shows what can be done with them together.
+    await files.getByRole('checkbox', { name: 'Select e2e-cube.gcode' }).check();
+    await expect(files.getByText('1 selected')).toBeVisible();
+    await expect(files.getByRole('button', { name: 'To library' })).toBeEnabled();
+    await files.getByRole('button', { name: 'Clear selection' }).click();
+    await expect(files.getByText('1 selected')).toHaveCount(0);
   });
 
   test('history tab shows the current job', async ({ page, printerId }) => {
