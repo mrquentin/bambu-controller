@@ -1,5 +1,6 @@
 import { request as playwrightRequest } from '@playwright/test';
-import { ADMIN, card, clickAndConfirm, expect, test } from './fixtures.ts';
+import fs from 'node:fs';
+import { ADMIN, FAKE_PRINTER, card, clickAndConfirm, expect, test } from './fixtures.ts';
 
 test('change password shows validation errors and keeps the old password', async ({ page }) => {
   await page.goto('/#/settings/password');
@@ -65,6 +66,26 @@ test('the account menu leads to settings, whose side menu switches sections', as
   await page.getByRole('button', { name: 'Account' }).click();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('menu')).toBeHidden();
+});
+
+test('an admin downloads an encrypted backup', async ({ page, printerId }) => {
+  expect(printerId).toBeGreaterThan(0); // a printer, so the backup holds an access code
+  await page.goto('/#/settings/backup');
+  const form = card(page, 'Download a backup');
+  await form.getByLabel('Backup passphrase').fill('e2e backup passphrase');
+  await form.getByLabel('Confirm passphrase').fill('something else entirely');
+  await form.getByRole('button', { name: 'Download backup' }).click();
+  await expect(page.getByText('Passphrases do not match')).toBeVisible();
+
+  await form.getByLabel('Confirm passphrase').fill('e2e backup passphrase');
+  const [download] = await Promise.all([page.waitForEvent('download'), form.getByRole('button', { name: 'Download backup' }).click()]);
+  expect(download.suggestedFilename()).toMatch(/^bambu-controller-backup-\d{4}-\d{2}-\d{2}\.json$/);
+  const text = fs.readFileSync(await download.path(), 'utf8');
+  expect(JSON.parse(text).format).toBe('bambu-controller-backup');
+  expect(text).not.toContain(FAKE_PRINTER.accessCode);
+
+  // Restoring (which signs everyone out) needs a file first, then a confirmation.
+  await expect(card(page, 'Restore a backup').getByRole('button', { name: 'Restore' })).toBeDisabled();
 });
 
 test('forgot password without SMTP points to an administrator', async ({ browser }) => {

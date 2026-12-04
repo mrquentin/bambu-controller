@@ -73,6 +73,7 @@ infrastructure, monitoring, incident response), verified against a real Bambu La
 | `secret.key` stored next to the DB when `APP_SECRET` is unset | Zero-config local installs | Docker compose requires `APP_SECRET` (kept outside the volume) | 2027-05-18 |
 | Account lockout can be triggered by others (DoS) | Standard trade-off of lockout | 15-min window, IP-based throttling first, lockouts audited | 2027-05-18 |
 | Outbound push requests to user-supplied endpoints (Web Push) | Needed to deliver notifications through the browser's push service | Authenticated + CSRF-protected subscribe, audited; endpoint must be `https:` on the default port with a host name (no IP literals, no credentials, ≤ 1024 chars) that resolves only to public unicast addresses, checked at subscribe and again before every send; redirects not followed, 15 s timeout, response bodies discarded; endpoints never logged or returned to the browser (host only); 20 devices per user; payloads end-to-end encrypted (RFC 8291), VAPID key encrypted at rest with `APP_SECRET`. Residual: DNS rebinding between the check and `fetch`'s own lookup | 2027-05-18 |
+| Settings backups hold every secret (access codes, password hashes, push key) | Needed to move hosts and rotate `APP_SECRET` without re-entering everything | Admin only, CSRF-protected, 5 calls/min; the whole payload is AES-256-GCM encrypted under a scrypt key (N=2^16, r=8) from a 12+ character passphrase, with the plain-text header as additional data; import checks the format, schema version (not newer than the server), KDF bounds and every row before changing anything, decompression capped; restore is one transaction after a `VACUUM INTO` safety copy, ends every session; export and import (including failures) audited. Residual: a weak passphrase on a leaked file can be brute-forced offline | 2027-05-18 |
 | Semgrep `insecure-object-assign` in `scripts/fake-printer.ts` | Dev-only simulator, not in the Docker image | — | — |
 | Encryption at rest of the DB file as a whole | Only the secret (access codes) is sensitive; usernames/hashes are low value | Owner-only file permissions, `secure_delete` | 2027-05-18 |
 
@@ -131,4 +132,6 @@ The app writes JSON logs (pino) to stdout. Security events are logged with an `a
 
 Backups: the whole state is the `data/` directory (SQLite DB + `secret.key` when `APP_SECRET`
 is unset). Back it up while the app is stopped, or use `sqlite3 .backup`; keep `APP_SECRET`
-separately — the DB is useless without it.
+separately — the DB is useless without it. Alternatively, Settings → Backup exports a
+passphrase-encrypted file that doesn't depend on `APP_SECRET`. Restoring it is also how to
+rotate `APP_SECRET` (see the README), instead of re-entering access codes.

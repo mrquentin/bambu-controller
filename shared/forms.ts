@@ -83,3 +83,11 @@ export interface PrintRequest {
 }
 
 export const MAX_PATH_LENGTH = 1024;
+
+/** Settings backups (see server/backup.ts). */
+export const BACKUP = {
+  /** Protects the backup's encryption key: long, since the file may end up anywhere. */
+  passphrase: { minLength: 12, maxLength: 256 },
+  /** Largest backup file accepted on import. */
+  maxFileBytes: 64 * 1024 * 1024,
+};

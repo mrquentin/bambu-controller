@@ -286,21 +286,30 @@ export function migrate(db: DatabaseSync, options: MigrateOptions = {}, list: re
 
 /**
  * Consistent copy of the database before touching an existing install, so a
- * bad migration can be undone by hand. VACUUM INTO writes a compact snapshot
- * (WAL included) without closing the connection. Only the newest backup is
- * kept: older ones would just accumulate copies of the printer access codes.
+ * bad migration can be undone by hand. Only the newest `.bak-v*` backup is kept.
  */
 function backup(db: DatabaseSync, dbPath: string, version: number, log?: (message: string) => void) {
+  const target = snapshotDatabase(db, dbPath, `bak-v${version}`, 'bak-v');
+  log?.(`Backed up the database to ${target} before migrating`);
+}
+
+/**
+ * Write `<dbPath>.<suffix>` and delete the other backups whose suffix starts
+ * with `family`: older ones would just accumulate copies of the printer access
+ * codes. VACUUM INTO writes a compact snapshot (WAL included) without closing
+ * the connection. Returns the backup's path.
+ */
+export function snapshotDatabase(db: DatabaseSync, dbPath: string, suffix: string, family = suffix): string {
   const dir = path.dirname(dbPath);
   const base = path.basename(dbPath);
-  const target = `${dbPath}.bak-v${version}`;
+  const target = `${dbPath}.${suffix}`;
   fs.rmSync(target, { force: true }); // VACUUM INTO refuses an existing file
   db.prepare('VACUUM INTO ?').run(target);
   try {
     fs.chmodSync(target, 0o600);
   } catch {}
   for (const name of fs.readdirSync(dir)) {
-    if (name.startsWith(`${base}.bak-v`) && path.join(dir, name) !== target) fs.rmSync(path.join(dir, name), { force: true });
+    if (name.startsWith(`${base}.${family}`) && path.join(dir, name) !== target) fs.rmSync(path.join(dir, name), { force: true });
   }
-  log?.(`Backed up the database to ${target} before migrating`);
+  return target;
 }

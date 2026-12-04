@@ -9,7 +9,7 @@ import { MigrationError, migrate } from './migrations.ts';
 // Owner-only permissions for the data directory and files (no-op on Windows).
 fs.mkdirSync(config.dataDir, { recursive: true, mode: 0o700 });
 assertWritable(config.dataDir);
-const dbPath = path.join(config.dataDir, 'bambu-controller.db');
+export const dbPath = path.join(config.dataDir, 'bambu-controller.db');
 
 /**
  * Fail fast with an actionable message when the data directory isn't writable

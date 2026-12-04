@@ -42,6 +42,39 @@ export async function api<T = any>(path: string, options: { method?: string; bod
   return data as T;
 }
 
+/**
+ * POST a JSON body and save the answer as a file (its Content-Disposition
+ * name, else `fallbackName`). Errors are thrown like `api` does.
+ */
+export async function apiDownload(path: string, body: unknown, fallbackName: string) {
+  const res = await fetch(path, {
+    method: 'POST',
+    headers: { 'X-Requested-With': 'fetch', 'Content-Type': 'application/json' },
+    credentials: 'same-origin',
+    body: JSON.stringify(body),
+  }).catch(() => null);
+  if (!res || !fromServer(res)) {
+    reportServerUnreachable();
+    throw new NetworkError(t('offline.requestFailed'));
+  }
+  reportServerReachable();
+  if (res.status === 401) authEvents.dispatchEvent(new Event('unauthorized'));
+  if (!res.ok) {
+    const text = await res.text();
+    throw new ApiError(res.status, (text && safeJson(text)?.error) || res.statusText);
+  }
+  const name = /filename="([^"]+)"/.exec(res.headers.get('content-disposition') ?? '')?.[1] ?? fallbackName;
+  const url = URL.createObjectURL(await res.blob());
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  return name;
+}
+
 function safeJson(text: string) {
   try {
     return JSON.parse(text);

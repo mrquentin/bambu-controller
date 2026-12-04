@@ -77,7 +77,7 @@ let vapidKeys: VapidKeys | null = null;
  */
 export function getVapidKeys(): VapidKeys {
   if (vapidKeys) return vapidKeys;
-  const file = path.join(config.dataDir, 'vapid.key');
+  const file = vapidFile();
   let stored: string | null = null;
   try {
     stored = fs.readFileSync(file, 'utf8').trim();
@@ -98,6 +98,33 @@ export function getVapidKeys(): VapidKeys {
   fs.writeFileSync(file, encrypt(JSON.stringify(jwk)), { mode: 0o600, flag: 'wx' });
   vapidKeys = vapidKeysFromJwk(jwk);
   return vapidKeys;
+}
+
+const vapidFile = () => path.join(config.dataDir, 'vapid.key');
+
+/** The stored VAPID key pair (for backups), or null when there is none or it can't be decrypted. */
+export function storedVapidJwk(): crypto.JsonWebKey | null {
+  try {
+    const jwk = JSON.parse(decrypt(fs.readFileSync(vapidFile(), 'utf8').trim())) as crypto.JsonWebKey;
+    vapidKeysFromJwk(jwk);
+    return jwk;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Replace the VAPID key pair (restoring a backup), encrypted with the current
+ * app secret. Written to a temporary file then renamed, so a crash never
+ * leaves a half-written key.
+ */
+export function replaceVapidKey(jwk: crypto.JsonWebKey) {
+  vapidKeysFromJwk(jwk);
+  const file = vapidFile();
+  const tmp = `${file}.tmp`;
+  fs.writeFileSync(tmp, encrypt(JSON.stringify(jwk)), { mode: 0o600 });
+  fs.renameSync(tmp, file);
+  vapidKeys = null;
 }
 
 // ---------------------------------------------------------------- subscriptions

@@ -12,6 +12,7 @@ import { config } from './config.ts';
 import { HttpError } from './http-error.ts';
 import { log } from './log.ts';
 import { accountRoutes, authRoutes } from './routes/auth.ts';
+import { backupRoutes } from './routes/backup.ts';
 import { controlRoutes } from './routes/control.ts';
 import { MAX_UPLOAD_BYTES, fileRoutes } from './routes/files.ts';
 import { historyRoutes } from './routes/history.ts';
@@ -182,6 +183,7 @@ export async function buildApp() {
     await signedIn.register(historyRoutes);
     await signedIn.register(pushRoutes);
     await signedIn.register(jobRoutes);
+    await signedIn.register(backupRoutes);
   });
 
   if (fs.existsSync(config.webDist)) {

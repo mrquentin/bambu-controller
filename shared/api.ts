@@ -288,6 +288,22 @@ export const PUSH_EVENTS = ['finished', 'failed', 'paused', 'hms', 'started'] as
 export type PushEventKind = (typeof PUSH_EVENTS)[number];
 export type PushPreferences = Record<PushEventKind, boolean>;
 
+/** What a settings backup holds. */
+export interface BackupCounts {
+  users: number;
+  printers: number;
+  printJobs: number;
+  pushSubscriptions: number;
+}
+
+/** Answer to restoring a backup. Every session was ended, the caller's included. */
+export interface BackupRestoreResult {
+  ok: true;
+  counts: BackupCounts;
+  /** When the backup was made (epoch ms). */
+  createdAt: number;
+}
+
 /** A device subscribed to push notifications. */
 export interface PushDevice {
   id: number;
