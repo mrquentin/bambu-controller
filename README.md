@@ -21,7 +21,10 @@ no cloud, no account, just your printers.
   duration (pauses excluded) and layers; success rate and total print time
 - ⊘ Skip objects of a running print: tap parts on the plate image or pick them from a list
 - ⌨ G-code console and command log, firmware info, raw status JSON
-- 🔔 Push notifications (browser / installed app) when a print finishes, fails, pauses or raises an HMS alert
+- 🔔 Push notifications (browser / installed app) when a print finishes, fails, pauses or raises an HMS alert,
+  and notification channels for everyone: ntfy, Gotify, Discord, Telegram or a generic webhook
+- 🏠 MQTT bridge with Home Assistant discovery: every printer shows up as a device with its sensors
+- 📈 Prometheus metrics at `/metrics`: temperatures, progress, connection state, job counts
 - 🔑 Versioned REST API (`/api/v1`) with personal API tokens for scripts and Home Assistant;
   see [docs/API.md](docs/API.md)
 - 🌐 English and French interface, following the browser language (can be changed in Settings)
@@ -234,10 +237,79 @@ needs attention, HMS alerts, started) and a test button. Requirements:
 
 The server's VAPID key pair is generated on first use and stored encrypted in `data/vapid.key`.
 
+#### Notification channels
+
+Settings → **Notification channels** (admins) sends the same events to services that need no
+browser and no HTTPS, for everyone: **ntfy** (ntfy.sh or self-hosted, optional access token),
+**Gotify** (application token), **Discord** (channel webhook URL), **Telegram** (bot token and
+chat ID) or a generic **webhook**. Each channel has its own event toggles, an on/off switch, a
+test button and shows its last delivery or error.
+
+- Tokens and webhook URLs are stored encrypted under `APP_SECRET` and never sent back to the
+  browser (leave a secret blank when editing to keep it).
+- Destinations are chosen by admins, so they may be on the LAN (a self-hosted ntfy or Gotify,
+  Home Assistant's webhook trigger). Redirects are not followed.
+- With `PUBLIC_URL` set, notifications link to the printer's page.
+- The webhook POSTs JSON: `event` (`finished`, `failed`, `paused`, `hms`, `started`, `test`),
+  `type` (the job event), `title`, `body`, `urgency`, `url`, `printer` (`id`, `name`), `job`
+  (state, task, progress, layers, error…) and `at` (epoch ms). With a *signing secret*, the
+  `X-Bambu-Signature-256` header holds `sha256=` + the hex HMAC-SHA256 of the raw body.
+
+### Home Assistant (MQTT)
+
+With `MQTT_URL` set, the app republishes every printer's state to your MQTT broker (e.g. the
+Mosquitto add-on) and announces it with [MQTT discovery](https://www.home-assistant.io/integrations/mqtt/#mqtt-discovery):
+each printer becomes a device with sensors (print status, progress, remaining time, end time,
+job, layers, nozzle / bed / chamber temperatures, fans, speed, health alerts, Wi-Fi signal),
+binary sensors (printing, problem, chamber light, connected) and an event entity for job
+events (`print_started`, `print_finished`, `print_failed`, `print_paused`, `print_resumed`,
+`hms_alert`) to trigger automations on.
+
+```sh
+MQTT_URL=mqtt://homeassistant.local:1883
+MQTT_USERNAME=bambu
+MQTT_PASSWORD=...            # or MQTT_PASSWORD_FILE
+```
+
+| Topic | Retained | Payload |
+|---|---|---|
+| `bambu-controller/status` | yes | `online` / `offline` (the app; last will) |
+| `bambu-controller/<serial>/availability` | yes | `online` / `offline` (the printer's connection) |
+| `bambu-controller/<serial>/state` | yes | JSON state, at most every 2 s and only when it changes |
+| `bambu-controller/<serial>/event` | no | JSON job event with `event_type` |
+
+The bridge is **read-only**: it subscribes to nothing that can control a printer (control
+stays behind the app's accounts, roles and API tokens). Deleting a printer removes its
+entities; Settings → **Integrations** (admins) shows the connection status.
+
+### Prometheus metrics
+
+`GET /metrics` (also `/api/v1/metrics`) serves the Prometheus text format to any signed-in
+user or API token; create a *viewer* token for the scraper (Settings → API tokens):
+
+```yaml
+scrape_configs:
+  - job_name: bambu
+    scheme: https
+    authorization:
+      credentials_file: /etc/prometheus/bambu-token
+    static_configs:
+      - targets: ['printers.example.com']
+```
+
+Series carry `printer` (name) and `serial` labels: `bambu_printer_connected`,
+`bambu_printer_state{state}`, `bambu_printer_printing`, `bambu_printer_print_progress_ratio`,
+`bambu_printer_print_remaining_seconds`, `bambu_printer_print_layer` / `_layers`,
+`bambu_printer_{nozzle,bed}_(target_)temperature_celsius`, `bambu_printer_chamber_temperature_celsius`,
+`bambu_printer_fan_speed_ratio{fan}`, `bambu_printer_speed_level`, `bambu_printer_light_on`,
+`bambu_printer_hms_alerts`, `bambu_printer_print_error`, `bambu_printer_wifi_signal_dbm`,
+`bambu_printer_last_report_timestamp_seconds`, and from the print history the counters
+`bambu_jobs_total{status}` (finished, failed, interrupted) and `bambu_print_time_seconds_total`.
+
 ### Backup and restore
 
 Settings → **Backup** (admins) downloads one file with the printers (access codes included),
-users (password hashes, roles, email addresses), API tokens, print history and the devices subscribed to
+users (password hashes, roles, email addresses), API tokens, print history, notification channels and the devices subscribed to
 notifications (with the server's push key, so they keep working). It doesn't include sessions,
 pending invitation / reset links, the security log, or environment settings (`APP_SECRET`,
 SMTP, …).
@@ -373,6 +445,12 @@ GitHub Release, then builds, scans, pushes and attests the image. Repository pol
 | `OIDC_AUTO_CREATE` / `OIDC_DEFAULT_ROLE` | `false` / `viewer` | create accounts for new users, with this role |
 | `OIDC_GROUPS_CLAIM` | — | claim with the user's groups (e.g. `groups`); the role then follows them |
 | `OIDC_ADMIN_GROUPS` / `OIDC_OPERATOR_GROUPS` / `OIDC_VIEWER_GROUPS` | — | groups giving each role (comma-separated) |
+| `MQTT_URL` | — | MQTT broker (`mqtt://`, `mqtts://`, `ws://`, `wss://`); turns on the MQTT bridge |
+| `MQTT_USERNAME` / `MQTT_PASSWORD` | — | broker login; `MQTT_PASSWORD_FILE` reads the password from a file |
+| `MQTT_TOPIC_PREFIX` | `bambu-controller` | root of the published topics |
+| `MQTT_HA_DISCOVERY` / `MQTT_DISCOVERY_PREFIX` | `true` / `homeassistant` | Home Assistant discovery messages and their prefix |
+| `MQTT_CLIENT_ID` | `bambu-controller` | MQTT client id |
+| `MQTT_CA_FILE` | — | CA certificate (PEM) of an `mqtts`/`wss` broker with a private CA |
 | `OIDC_2FA` | `local` | `local`: the app's own second factor is asked after the provider; `provider`: trust the provider's MFA |
 
 #### Secrets from files (`APP_SECRET_FILE`)

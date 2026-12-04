@@ -14,9 +14,11 @@ import { log } from './log.ts';
 import { authenticateByProxy } from './proxy-auth.ts';
 import { accountRoutes, authRoutes } from './routes/auth.ts';
 import { backupRoutes } from './routes/backup.ts';
+import { channelRoutes } from './routes/channels.ts';
 import { controlRoutes } from './routes/control.ts';
 import { MAX_UPLOAD_BYTES, fileRoutes } from './routes/files.ts';
 import { historyRoutes } from './routes/history.ts';
+import { integrationRoutes } from './routes/integrations.ts';
 import { jobRoutes } from './routes/job.ts';
 import { mediaRoutes } from './routes/media.ts';
 import { printerRoutes } from './routes/printers.ts';
@@ -29,8 +31,12 @@ import { ajvOptions, formatValidationError } from './validation.ts';
 /** The versioned API (docs/API.md): `/api/v1/<path>` serves the same routes as `/api/<path>`. */
 export const API_V1 = '/api/v1';
 
-/** `/api/v1/printers?x` → `/api/printers?x`; anything else unchanged. */
+/** Prometheus' conventional path, served by `/api/metrics`. */
+const METRICS_PATH = '/metrics';
+
+/** `/api/v1/printers?x` → `/api/printers?x`, `/metrics` → `/api/metrics`; anything else unchanged. */
 export function rewriteVersionedUrl(url: string): string {
+  if (url === METRICS_PATH || url.startsWith(`${METRICS_PATH}?`)) return `/api${url}`;
   if (!url.startsWith(API_V1)) return url;
   const rest = url.slice(API_V1.length);
   return rest === '' || rest[0] === '/' || rest[0] === '?' ? `/api${rest}` : url;
@@ -191,6 +197,8 @@ export async function buildApp() {
     await signedIn.register(pushRoutes);
     await signedIn.register(jobRoutes);
     await signedIn.register(backupRoutes);
+    await signedIn.register(channelRoutes);
+    await signedIn.register(integrationRoutes);
   });
 
   if (fs.existsSync(config.webDist)) {

@@ -316,6 +316,34 @@ export const migrations: readonly Migration[] = [
       `);
     },
   },
+  {
+    version: 7,
+    description: 'notification channels (ntfy, Gotify, Discord, Telegram, webhook)',
+    up(db) {
+      db.exec(`
+        -- Server-wide notification channels set up by admins (see channels.ts).
+        -- settings: the type's settings as JSON, encrypted under APP_SECRET
+        -- (tokens, webhook URLs). The on_* columns are the notified events, as
+        -- in push_subscriptions.
+        CREATE TABLE notification_channels (
+          id              INTEGER PRIMARY KEY,
+          name            TEXT    NOT NULL,
+          type            TEXT    NOT NULL,
+          enabled         INTEGER NOT NULL DEFAULT 1,
+          settings        TEXT    NOT NULL,
+          on_started      INTEGER NOT NULL DEFAULT 0,
+          on_finished     INTEGER NOT NULL DEFAULT 1,
+          on_failed       INTEGER NOT NULL DEFAULT 1,
+          on_paused       INTEGER NOT NULL DEFAULT 1,
+          on_hms          INTEGER NOT NULL DEFAULT 1,
+          created_at      INTEGER NOT NULL,
+          last_success_at INTEGER,
+          last_error      TEXT,
+          last_error_at   INTEGER
+        );
+      `);
+    },
+  },
 ];
 
 export const LATEST_VERSION = migrations.at(-1)?.version ?? 0;

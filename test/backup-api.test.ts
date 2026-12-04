@@ -95,6 +95,10 @@ function snapshot() {
     passkeys: db.prepare('SELECT * FROM passkeys ORDER BY id').all(),
     oidcIdentities: db.prepare('SELECT * FROM oidc_identities ORDER BY id').all(),
     settings: db.prepare('SELECT * FROM app_settings ORDER BY key').all(),
+    channels: (db.prepare('SELECT * FROM notification_channels ORDER BY id').all() as { settings: string }[]).map((c) => ({
+      ...c,
+      settings: decrypt(c.settings),
+    })),
   };
 }
 
@@ -166,6 +170,9 @@ before(async () => {
   db.prepare(
     "INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth, user_agent, on_started, created_at) VALUES (2, 'https://push.example.com/abc', 'pkey', 'akey', 'Firefox', 1, 50)",
   ).run();
+  db.prepare(
+    "INSERT INTO notification_channels (name, type, enabled, settings, on_hms, created_at, last_error) VALUES ('Team', 'discord', 1, ?, 0, 100, 'HTTP 404')",
+  ).run(encrypt(JSON.stringify({ webhookUrl: 'https://discord.com/api/webhooks/1/channel-secret' })));
 });
 
 after(async () => {
@@ -199,7 +206,7 @@ describe('backup export', () => {
     assert.equal(file.kdf.name, 'scrypt');
     assert.equal(file.cipher.name, 'aes-256-gcm');
     // No secret, hash, name or address in clear, and nothing under the app secret.
-    for (const needle of [ACCESS_CODE, 'scrypt$', 'op@example.com', 'Workshop', 'enc:v1:', 'push.example.com']) {
+    for (const needle of [ACCESS_CODE, 'scrypt$', 'op@example.com', 'Workshop', 'enc:v1:', 'push.example.com', 'channel-secret']) {
       assert.ok(!res.body.includes(needle), needle);
     }
     const audit = (await call('admin', 'GET', '/api/audit')).json();
@@ -332,6 +339,7 @@ describe('backup import', () => {
       delete data.passkeys;
       delete data.oidcIdentities;
       delete data.appSettings;
+      delete data.notificationChannels;
       for (const user of data.users as Record<string, unknown>[]) {
         delete user.totp_secret;
         delete user.totp_last_step;
@@ -359,6 +367,7 @@ describe('backup import', () => {
       delete data.passkeys;
       delete data.oidcIdentities;
       delete data.appSettings;
+      delete data.notificationChannels;
       for (const user of data.users as Record<string, unknown>[]) delete user.webauthn_id;
       header.schemaVersion = 5;
     });
@@ -367,6 +376,7 @@ describe('backup import', () => {
     assert.equal(snapshot().passkeys.length, 0);
     assert.equal(snapshot().oidcIdentities.length, 0);
     assert.equal(snapshot().settings.length, 0);
+    assert.equal(snapshot().channels.length, 0);
     await login('admin');
 
     const bad = reseal(await exportBackup(), (data) => {

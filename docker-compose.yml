@@ -44,6 +44,10 @@ services:
       # OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET}
       # OIDC_LABEL: Authentik
       # OIDC_AUTO_CREATE: "true"
+      # Optional MQTT bridge with Home Assistant discovery; see README:
+      # MQTT_URL: mqtt://homeassistant.local:1883
+      # MQTT_USERNAME: bambu
+      # MQTT_PASSWORD: ${MQTT_PASSWORD}
     volumes:
       - ./data:/data
     # Container hardening

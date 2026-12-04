@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { CameraHub } from './bambu/camera.ts';
 import { PrinterFtps } from './bambu/ftps.ts';
 import { JobObjectsCache } from './bambu/job-objects.ts';
@@ -5,7 +6,7 @@ import { cameraKindFor } from './bambu/models.ts';
 import { PrinterConnection } from './bambu/printer.ts';
 import { db, type PrinterRow } from './db.ts';
 import { history } from './history.ts';
-import { notifyPrinterEvent } from './push.ts';
+import { notifyPrinterEvent } from './notify.ts';
 import { decrypt, encrypt, isEncrypted } from './secrets.ts';
 
 /**
@@ -28,8 +29,20 @@ function loadRow(id: number | bigint): PrinterRow {
   return { ...row, access_code: decrypt(row.access_code) };
 }
 
+/** What the manager announces, for integrations that follow the printer list (MQTT bridge). */
+export interface PrinterManagerEvents {
+  /** A printer was connected (startup, created, or reloaded after a restore). */
+  added: [ManagedPrinter];
+  /** A printer's settings were edited; `previous` is its row before the edit. */
+  updated: [ManagedPrinter, PrinterRow];
+  /** A printer was deleted by a user. */
+  removed: [PrinterRow];
+  /** Every printer was reconnected from a replaced database (backup restore). */
+  reloaded: [];
+}
+
 /** Keeps a live connection, camera hub and FTPS client for every configured printer. */
-class PrinterManager {
+class PrinterManager extends EventEmitter<PrinterManagerEvents> {
   private printers = new Map<number, ManagedPrinter>();
 
   init() {
@@ -51,6 +64,7 @@ class PrinterManager {
     history.watch(connection);
     connection.on('event', (event) => void notifyPrinterEvent(connection.row, event));
     connection.start();
+    this.emit('added', this.printers.get(row.id)!);
   }
 
   get(id: number) {
@@ -83,11 +97,13 @@ class PrinterManager {
 
   update(managed: ManagedPrinter, input: PrinterInput) {
     const id = managed.connection.row.id;
+    const previous = managed.connection.row;
     db.prepare(
       'UPDATE printers SET name = ?, model = ?, serial = ?, ip = ?, access_code = ?, camera = ?, tls_verify = ? WHERE id = ?',
     ).run(input.name, input.model, input.serial, input.ip, encrypt(input.access_code), input.camera, input.tls_verify, id);
     managed.connection.update(loadRow(id));
     managed.camera.restart();
+    this.emit('updated', managed, previous);
   }
 
   remove(managed: ManagedPrinter) {
@@ -95,6 +111,7 @@ class PrinterManager {
     this.close(managed, { removed: true });
     this.printers.delete(id);
     db.prepare('DELETE FROM printers WHERE id = ?').run(id);
+    this.emit('removed', managed.connection.row);
   }
 
   shutdown() {
@@ -110,6 +127,7 @@ class PrinterManager {
   reload() {
     this.shutdown();
     this.init();
+    this.emit('reloaded');
   }
 
   private close({ connection, camera }: ManagedPrinter, options: { removed?: boolean } = {}) {

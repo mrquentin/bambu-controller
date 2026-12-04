@@ -479,3 +479,55 @@ export interface PushDevice {
   lastSuccessAt: number | null;
   preferences: PushPreferences;
 }
+
+/** Services an admin can send printer notifications to, besides browser push. */
+export const CHANNEL_TYPES = ['ntfy', 'gotify', 'discord', 'telegram', 'webhook'] as const;
+export type ChannelType = (typeof CHANNEL_TYPES)[number];
+
+/** A notification channel as the API shows it: secret settings are never sent back. */
+export interface NotificationChannel {
+  id: number;
+  name: string;
+  type: ChannelType;
+  enabled: boolean;
+  /** The channel's settings that aren't secret (see CHANNEL_FIELDS). */
+  settings: Record<string, string>;
+  /** Secret settings that have a value. */
+  secretsSet: string[];
+  events: PushPreferences;
+  createdAt: number;
+  lastSuccessAt: number | null;
+  /** Why the last delivery failed; cleared by the next success. */
+  lastError: string | null;
+  lastErrorAt: number | null;
+}
+
+/**
+ * Body of POST /api/notification-channels and PUT /api/notification-channels/:id.
+ * On edit, a secret setting left blank keeps the stored one (same type only).
+ */
+export interface NotificationChannelRequest {
+  name: string;
+  type: ChannelType;
+  enabled: boolean;
+  settings: Record<string, string>;
+  events: PushPreferences;
+}
+
+/** Integrations set up from the environment (Settings → Integrations, admins). */
+export interface IntegrationsStatus {
+  mqtt: {
+    enabled: boolean;
+    /** Broker address without credentials. */
+    url: string | null;
+    connected: boolean;
+    error: string | null;
+    topicPrefix: string | null;
+    /** Home Assistant discovery prefix, or null when discovery is off. */
+    discoveryPrefix: string | null;
+  };
+  metrics: {
+    /** Path of the Prometheus endpoint (also under /api/v1). */
+    path: string;
+  };
+}

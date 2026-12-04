@@ -12,7 +12,7 @@
       items: ['profile', 'password', 'two-factor', 'passkeys', 'sso', 'sessions', 'tokens', 'notifications'],
     },
     { label: 'settings.groupPreferences', items: ['appearance'] },
-    { label: 'settings.groupAdmin', role: 'admin', items: ['users', 'invitations', 'sign-in', 'mail', 'backup', 'security'] },
+    { label: 'settings.groupAdmin', role: 'admin', items: ['users', 'invitations', 'sign-in', 'mail', 'channels', 'integrations', 'backup', 'security'] },
   ] as const satisfies readonly { label: MessageKey; role?: Role; items: readonly string[] }[];
 
   export type SettingsSection = (typeof SETTINGS_GROUPS)[number]['items'][number];
@@ -27,12 +27,14 @@
   import ApiTokens from '../components/settings/ApiTokens.svelte';
   import Appearance from '../components/settings/Appearance.svelte';
   import Backup from '../components/settings/Backup.svelte';
+  import Integrations from '../components/settings/Integrations.svelte';
   import Invitations from '../components/settings/Invitations.svelte';
   import LoginPolicy from '../components/settings/LoginPolicy.svelte';
   import Passkeys from '../components/settings/Passkeys.svelte';
   import SingleSignOn from '../components/settings/SingleSignOn.svelte';
   import Mail from '../components/settings/Mail.svelte';
   import Profile from '../components/settings/Profile.svelte';
+  import NotificationChannels from '../components/settings/NotificationChannels.svelte';
   import Notifications from '../components/settings/Notifications.svelte';
   import Password from '../components/settings/Password.svelte';
   import SecurityLog from '../components/settings/SecurityLog.svelte';
@@ -56,6 +58,8 @@
     invitations: 'settings.sectionInvitations',
     'sign-in': 'policy.title',
     mail: 'mail.title',
+    channels: 'channels.title',
+    integrations: 'integrations.title',
     backup: 'backup.title',
     security: 'settings.securityLog',
   };
@@ -113,6 +117,8 @@
         {:else if current === 'invitations'}<Invitations />
         {:else if current === 'sign-in'}<LoginPolicy />
         {:else if current === 'mail'}<Mail />
+        {:else if current === 'channels'}<NotificationChannels />
+        {:else if current === 'integrations'}<Integrations />
         {:else if current === 'backup'}<Backup />
         {:else if current === 'security'}<SecurityLog />
         {/if}

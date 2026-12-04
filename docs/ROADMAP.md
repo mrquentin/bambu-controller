@@ -35,11 +35,17 @@ Legend: ☐ todo · ◐ in progress · ☑ done
 
 ## 2. Integrations
 
-- ☐ **MQTT / Home Assistant bridge**: republish normalized printer state to the user's broker
-  with HA auto-discovery.
-- ☐ **Notification channels besides browser push**: ntfy, Gotify, Discord, Telegram, generic
-  webhook (browser push needs HTTPS and outbound internet).
-- ☐ **Prometheus `/metrics`**: temperatures, progress, job counts, connection state.
+- ☑ **MQTT / Home Assistant bridge**: republish normalized printer state to the user's broker
+  with HA auto-discovery. `MQTT_URL` and friends; retained state / availability per printer,
+  job events for an HA event entity, entities removed with their printer; read-only
+  (Settings → Integrations shows the status) (branch `feat/integrations`).
+  Later: opt-in control from HA (pause / resume / stop, light) behind a dedicated setting.
+- ☑ **Notification channels besides browser push**: ntfy, Gotify, Discord, Telegram, generic
+  webhook (browser push needs HTTPS and outbound internet). Settings → Notification channels
+  (admins): per-channel events, test, last delivery / error; secrets encrypted, kept in
+  backups; signed webhooks (same branch).
+- ☑ **Prometheus `/metrics`**: temperatures, progress, job counts, connection state; scraped with
+  an API token (same branch).
 
 ## 3. Printing workflow
 

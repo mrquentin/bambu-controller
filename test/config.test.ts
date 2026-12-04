@@ -249,3 +249,38 @@ describe('configuration from environment variables', () => {
     });
   });
 });
+
+describe('MQTT bridge settings', () => {
+  it('is off without MQTT_URL, and blank or default fields are fine (Unraid)', () => {
+    assert.equal(loadConfig({}).mqtt, null);
+    assert.equal(loadConfig({ MQTT_URL: '', MQTT_TOPIC_PREFIX: 'bambu-controller', MQTT_HA_DISCOVERY: 'true', MQTT_USERNAME: '' }).mqtt, null);
+    assert.throws(() => loadConfig({ MQTT_USERNAME: 'ha' }), /MQTT_USERNAME needs MQTT_URL/);
+    assert.throws(() => loadConfig({ MQTT_PASSWORD: 'x' }), /MQTT_PASSWORD needs MQTT_URL/);
+  });
+
+  it('reads the broker and topic settings with their defaults', () => {
+    const file = secretFile('broker-password\n');
+    const c = loadConfig({ MQTT_URL: 'mqtts://broker.lan:8883', MQTT_USERNAME: 'ha', MQTT_PASSWORD_FILE: file }).mqtt;
+    assert.deepEqual(c, {
+      url: 'mqtts://broker.lan:8883',
+      username: 'ha',
+      password: 'broker-password',
+      clientId: 'bambu-controller',
+      topicPrefix: 'bambu-controller',
+      discoveryPrefix: 'homeassistant',
+      caFile: null,
+    });
+    const off = loadConfig({ MQTT_URL: 'mqtt://broker.lan', MQTT_HA_DISCOVERY: 'false', MQTT_TOPIC_PREFIX: 'home/printers' }).mqtt;
+    assert.equal(off.discoveryPrefix, null);
+    assert.equal(off.topicPrefix, 'home/printers');
+  });
+
+  it('refuses unusable values', () => {
+    assert.throws(() => loadConfig({ MQTT_URL: 'http://broker.lan' }), /expected mqtt:\/\//);
+    assert.throws(() => loadConfig({ MQTT_URL: 'mqtt://user:pw@broker.lan' }), /must not contain credentials/);
+    assert.throws(() => loadConfig({ MQTT_URL: 'mqtt://broker.lan', MQTT_PASSWORD: 'x' }), /MQTT_PASSWORD needs MQTT_USERNAME/);
+    assert.throws(() => loadConfig({ MQTT_URL: 'mqtt://broker.lan', MQTT_TOPIC_PREFIX: 'printers/#' }), /Invalid MQTT_TOPIC_PREFIX/);
+    assert.throws(() => loadConfig({ MQTT_URL: 'mqtt://broker.lan', MQTT_TOPIC_PREFIX: '/printers' }), /Invalid MQTT_TOPIC_PREFIX/);
+    assert.throws(() => loadConfig({ MQTT_URL: 'mqtt://broker.lan', MQTT_HA_DISCOVERY: 'yes' }), /Invalid MQTT_HA_DISCOVERY/);
+  });
+});

@@ -3,6 +3,7 @@
  * validates request bodies against them, the UI gives its inputs the same
  * bounds so the user hears about a problem before submitting.
  */
+import type { ChannelType } from './api.ts';
 import type { CameraSetting } from './printer.ts';
 
 export const ACCOUNT = {
@@ -94,4 +95,44 @@ export const BACKUP = {
   passphrase: { minLength: 12, maxLength: 256 },
   /** Largest backup file accepted on import. */
   maxFileBytes: 64 * 1024 * 1024,
+};
+
+/** One setting of a notification channel; `secret` ones are write-only. */
+export interface ChannelField {
+  key: string;
+  kind: 'url' | 'text' | 'secret';
+  required: boolean;
+  /** Pre-filled value for a new channel. */
+  initial?: string;
+  maxLength: number;
+  /** Shown in the input (examples, not defaults). */
+  placeholder?: string;
+}
+
+/** Notification channels (see server/channels.ts). */
+export const CHANNEL = {
+  name: { maxLength: 64 },
+  maxChannels: 20,
+  fields: {
+    ntfy: [
+      { key: 'server', kind: 'url', required: true, initial: 'https://ntfy.sh', maxLength: 512 },
+      { key: 'topic', kind: 'text', required: true, maxLength: 64, placeholder: 'my-printers' },
+      { key: 'token', kind: 'secret', required: false, maxLength: 256, placeholder: 'tk_…' },
+    ],
+    gotify: [
+      { key: 'server', kind: 'url', required: true, maxLength: 512, placeholder: 'https://gotify.example.com' },
+      { key: 'token', kind: 'secret', required: true, maxLength: 256 },
+    ],
+    discord: [
+      { key: 'webhookUrl', kind: 'secret', required: true, maxLength: 512, placeholder: 'https://discord.com/api/webhooks/…' },
+    ],
+    telegram: [
+      { key: 'botToken', kind: 'secret', required: true, maxLength: 128, placeholder: '123456:ABC…' },
+      { key: 'chatId', kind: 'text', required: true, maxLength: 64, placeholder: '-1001234567890' },
+    ],
+    webhook: [
+      { key: 'url', kind: 'secret', required: true, maxLength: 1024, placeholder: 'https://example.com/hooks/printers' },
+      { key: 'signingSecret', kind: 'secret', required: false, maxLength: 256 },
+    ],
+  } satisfies Record<ChannelType, readonly ChannelField[]>,
 };
