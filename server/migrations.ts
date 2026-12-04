@@ -131,6 +131,34 @@ export const migrations: readonly Migration[] = [
       addColumnIfMissing(db, 'sessions', 'user_agent', 'TEXT');
     },
   },
+  {
+    version: 2,
+    description: 'user roles and account links',
+    up(db) {
+      db.exec(`
+        -- Every account used to be an administrator: existing ones stay admins.
+        ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'admin'
+          CHECK (role IN ('viewer', 'operator', 'admin'));
+
+        -- One-time links (see auth.ts): an invitation to create an account with
+        -- the given role, or a password reset for user_id. Only the token hash
+        -- is stored.
+        CREATE TABLE account_links (
+          token_hash TEXT    PRIMARY KEY,
+          kind       TEXT    NOT NULL CHECK (kind IN ('invite', 'reset')),
+          role       TEXT    CHECK (role IN ('viewer', 'operator', 'admin')),
+          user_id    INTEGER REFERENCES users(id) ON DELETE CASCADE,
+          note       TEXT,
+          created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+          created_at INTEGER NOT NULL,
+          expires_at INTEGER NOT NULL,
+          CHECK ((kind = 'invite' AND role IS NOT NULL AND user_id IS NULL)
+              OR (kind = 'reset' AND user_id IS NOT NULL AND role IS NULL))
+        );
+        CREATE INDEX account_links_expires ON account_links(expires_at);
+      `);
+    },
+  },
 ];
 
 export const LATEST_VERSION = migrations.at(-1)?.version ?? 0;

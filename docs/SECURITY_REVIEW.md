@@ -61,7 +61,8 @@ infrastructure, monitoring, incident response), verified against a real Bambu La
 
 | Risk | Justification | Mitigations | Review date |
 |------|---------------|-------------|-------------|
-| All users are administrators (no RBAC) | Small household/workshop tool; every user is trusted to operate printers | Audit log of every action; per-user sessions revocable | 2027-05-18 |
+| Roles are global (no per-printer permissions) | Small household/workshop tool: an operator may control every printer | Viewer / operator / admin roles enforced server-side (state-changing routes default to operator), refused requests audited, audit log of every action, per-user sessions revocable | 2027-05-18 |
+| Invitation / password reset links are bearer secrets | No email in a LAN-only app: the admin hands the link over | 256-bit random token, only its hash stored, single use, expires (reset: 24 h, invite: up to 7 days), revocable, kept in the URL fragment (never sent in requests or logs), creation and use audited | 2027-05-18 |
 | No MFA | LAN-only deployment; adds a dependency and recovery flow | Strong password policy, lockout, rate limits; put a reverse proxy with SSO/MFA in front if exposed | 2027-05-18 |
 | Plain HTTP by default | LAN appliance; certificates are deployment-specific | Built-in HTTPS (`TLS_CERT_FILE`/`TLS_KEY_FILE`) or reverse proxy; startup warning; `COOKIE_SECURE` + HSTS when enabled | 2027-05-18 |
 | Raw G-code console | Intended power-user feature; equivalent to physical control | Authenticated, CSRF-protected, every command audited | 2027-05-18 |

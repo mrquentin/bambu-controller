@@ -64,6 +64,9 @@ function parsePrinterInput(body: PrinterRequest, existing?: PrinterRow): Printer
   return { name, model, serial, ip, access_code: accessCode, camera: body.camera ?? 'auto', tls_verify: tlsVerify };
 }
 
+/** Adding, editing and removing printers is for administrators. */
+const admin = { access: 'admin' as const };
+
 /** Printer CRUD, LAN discovery and the model list. */
 export async function printerRoutes(app: FastifyInstance) {
   app.get('/api/models', async () => MODELS);
@@ -71,14 +74,14 @@ export async function printerRoutes(app: FastifyInstance) {
   app.get('/api/printers', async () => manager.all().map((p) => p.connection.summary()));
 
   let discovery: ReturnType<typeof discoverPrinters> | null = null;
-  app.post('/api/printers/discover', async (): Promise<DiscoveredPrinter[]> => {
+  app.post('/api/printers/discover', { config: admin }, async (): Promise<DiscoveredPrinter[]> => {
     discovery ??= discoverPrinters().finally(() => (discovery = null));
     const found = await discovery;
     const known = new Set(manager.all().map((p) => p.connection.row.serial));
     return found.map((p) => ({ ...p, alreadyAdded: known.has(p.serial) }));
   });
 
-  app.post<{ Body: PrinterRequest }>('/api/printers', { schema: { body: createBody } }, async (request, reply) => {
+  app.post<{ Body: PrinterRequest }>('/api/printers', { config: admin, schema: { body: createBody } }, async (request, reply) => {
     const input = parsePrinterInput(request.body);
     if (manager.all().some((p) => p.connection.row.serial === input.serial)) {
       return reply.code(409).send({ error: 'A printer with this serial number already exists' });
@@ -112,7 +115,7 @@ export async function printerRoutes(app: FastifyInstance) {
 
   app.put(
     '/api/printers/:id',
-    { schema: { params: idParams, body: updateBody } },
+    { config: admin, schema: { params: idParams, body: updateBody } },
     withPrinter<PrinterRoute & { Body: PrinterRequest }>(async (p, request, reply) => {
       const input = parsePrinterInput(request.body, p.connection.row);
       const clash = manager.all().find((o) => o !== p && o.connection.row.serial === input.serial);
@@ -137,7 +140,7 @@ export async function printerRoutes(app: FastifyInstance) {
 
   app.delete(
     '/api/printers/:id',
-    { schema: { params: idParams } },
+    { config: admin, schema: { params: idParams } },
     withPrinter(async (p, request) => {
       const { id, name, serial } = p.connection.row;
       manager.remove(p);

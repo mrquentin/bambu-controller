@@ -6,6 +6,7 @@ A small self-hosted web app to monitor and control **Bambu Lab printers in LAN-o
 no cloud, no account, just your printers.
 
 - 🔐 Login with local accounts (scrypt-hashed passwords, HTTP-only session cookies)
+- 👥 Roles (viewer / operator / admin), invitation links and admin-issued password reset links
 - ➕ Add printers by SSDP discovery or manually (IP, serial, access code)
 - 📋 Printer list with live status, progress and temperatures
 - 📷 Live camera view: JPEG stream (A1 / P1) or RTSPS via ffmpeg (X1 / H2 / P2S)
@@ -43,6 +44,28 @@ npm start          # http://localhost:8080
 ```
 
 On first visit you create the admin account.
+
+### Users and roles
+
+Each account has a role; each role can do everything the previous one can:
+
+| Role | Can |
+|---|---|
+| **Viewer** | watch printers: status, camera, files, history; manage their own password, sessions and notifications |
+| **Operator** | also control printers: commands, start / pause / stop prints, uploads, deletions, G-code console |
+| **Admin** | also add, edit and remove printers, manage users and read the security log |
+
+Admins manage accounts on the **Users** page:
+
+- **Invitation links**: pick a role and an expiry (1 hour to 7 days), then share the link
+  privately. Whoever opens it chooses their username and password. Each link works once
+  and is shown only when it's created; pending links can be revoked.
+- **Password reset links**: there is no email, so an admin creates a one-time link (valid
+  24 hours) for a user who forgot their password. Using it signs that account out everywhere.
+- Accounts can also be created directly with a password, and roles changed at any time
+  (applies to open sessions immediately). There is always at least one admin.
+
+Accounts that existed before roles were introduced are admins.
 
 ### Notifications
 

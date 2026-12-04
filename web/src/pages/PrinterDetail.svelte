@@ -16,6 +16,7 @@
   import Console from '../components/Console.svelte';
   import Info from '../components/Info.svelte';
   import History from '../components/History.svelte';
+  import { can } from '../lib/session.svelte';
 
   let { id, tab }: { id: number; tab: PrinterTab } = $props();
 
@@ -41,6 +42,8 @@
   );
 
   const online = $derived(data?.connection.status === 'online');
+  // Viewers see the controls, disabled: the server refuses their commands anyway.
+  const controllable = $derived(online && can('operator'));
   const s = $derived(data?.state ?? {});
 
   const send = $derived(printerCommands(id));
@@ -60,14 +63,18 @@
       </div>
       <span class="spacer"></span>
       <ConnectionBadge connection={data.connection} />
-      <button class="small" onclick={() => send({ action: 'refresh' }, t('printer.refreshRequested'))} disabled={!online}>{t('printer.refresh')}</button>
-      <a class="btn small" href={printerPage(id, 'edit')}>{t('common.edit')}</a>
+      <button class="small" onclick={() => send({ action: 'refresh' }, t('printer.refreshRequested'))} disabled={!controllable}>{t('printer.refresh')}</button>
+      {#if can('admin')}<a class="btn small" href={printerPage(id, 'edit')}>{t('common.edit')}</a>{/if}
     </div>
 
     {#if data.connection.status !== 'online' && data.connection.error}
       <div class="alert error">{data.connection.error}</div>
     {:else if data.connection.status !== 'online'}
       <div class="alert warn">{t('printer.notConnected', { ip: data.printer.ip })}</div>
+    {/if}
+
+    {#if !can('operator')}
+      <div class="alert info small">{t('printer.readOnly')}</div>
     {/if}
 
     <nav class="tabs" aria-label={t('printer.sections')}>
@@ -85,12 +92,12 @@
       <div class="control">
         <div class="area-camera"><Camera printerId={id} kind={data.camera.kind} error={data.camera.error} /></div>
         <div class="area-side col">
-          <Temperatures state={s} {online} {send} chamberControl={data.capabilities.chamberControl} />
-          <Fans state={s} {online} {send} />
+          <Temperatures state={s} online={controllable} {send} chamberControl={data.capabilities.chamberControl} />
+          <Fans state={s} online={controllable} {send} />
         </div>
-        <div class="area-job"><JobCard state={s} {online} {send} printerId={id} log={data.log} /></div>
-        <div class="area-motion"><Motion state={s} {online} {send} /></div>
-        <div class="area-wide col"><Hms state={s} /><Ams state={s} {online} {send} /></div>
+        <div class="area-job"><JobCard state={s} online={controllable} {send} printerId={id} log={data.log} /></div>
+        <div class="area-motion"><Motion state={s} online={controllable} {send} /></div>
+        <div class="area-wide col"><Hms state={s} /><Ams state={s} online={controllable} {send} /></div>
       </div>
     {:else if tab === 'files'}
       <Files printerId={id} {online} />
@@ -99,7 +106,7 @@
     {:else}
       <div class="layout info">
         <div class="col"><Info state={s} modules={data.modules} connection={data.connection} /></div>
-        <div class="col"><Console log={data.log} {online} {send} /></div>
+        <div class="col"><Console log={data.log} online={controllable} {send} /></div>
       </div>
     {/if}
   </div>

@@ -1,0 +1,50 @@
+# Roadmap to 1.0 (temporary)
+
+Working list of features considered before tagging 1.0. Delete this file once 1.0 ships
+(or move what's left to GitHub issues).
+
+Legend: ☐ todo · ◐ in progress · ☑ done
+
+## 1. Foundations (hard to change after 1.0)
+
+- ◐ **User roles and user management**: admin / operator / viewer roles, a Users page,
+  invitation links, admin-issued password reset links (branch `feat/user-management`).
+  Later: limit accounts to some printers; optional open self-registration with a default role.
+- ☐ **API tokens and a versioned REST API**: scoped bearer tokens for scripts and Home
+  Assistant; treat `shared/api.ts` as a contract (`/api/v1` prefix or an OpenAPI spec).
+- ☐ **Backup / restore of settings**: export and import printers, users and history, with
+  access codes re-encrypted under a passphrase (host moves, `APP_SECRET` rotation).
+- ☐ **Stronger login**: passkeys or TOTP; optional OIDC or reverse-proxy forward-auth
+  (Authelia, Authentik).
+
+## 2. Integrations
+
+- ☐ **MQTT / Home Assistant bridge**: republish normalized printer state to the user's broker
+  with HA auto-discovery.
+- ☐ **Notification channels besides browser push**: ntfy, Gotify, Discord, Telegram, generic
+  webhook (browser push needs HTTPS and outbound internet).
+- ☐ **Prometheus `/metrics`**: temperatures, progress, job counts, connection state.
+
+## 3. Printing workflow
+
+- ☐ **Print queue**: queue `.3mf` files across printers, start the next one when a printer is
+  idle and the plate was confirmed clear.
+- ☐ **Filament inventory**: spools (brand, color, weight left) linked to AMS trays, usage
+  subtracted per job from the 3mf metadata.
+- ☐ **Cost and energy per job**: filament cost and an optional kWh price in the statistics.
+- ☐ **3mf preview before printing**: plate thumbnails, estimated time / filament, AMS slot
+  mapping UI, plate selection for multi-plate projects.
+- ☐ **Timelapse gallery** linked to history entries.
+
+## 4. Monitoring
+
+- ☐ **Snapshot on failure / completion**, attached to the notification and the history entry.
+- ☐ **Multi-printer dashboard** with camera thumbnails (print farms).
+- ☐ **Offline alerts**: notify when a printer disappears mid-print.
+
+## 5. Release hygiene
+
+- ☐ Documented upgrade and rollback policy (migration backups already exist).
+- ☐ Firmware / model compatibility matrix in the docs.
+- ☐ Screenshots or a demo section in the README.
+- ☐ Diagnostics: "download support bundle" with secrets redacted.

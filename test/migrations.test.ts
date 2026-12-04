@@ -6,6 +6,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { LATEST_VERSION, MigrationError, getUserVersion, migrate, migrations, type Migration } from '../server/migrations.ts';
 
+/** Version 1 only: what the pre-versioning releases are compared with. */
+const BASELINE = migrations.filter((m) => m.version === 1);
+
 function tempDb() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bambu-controller-migrations-'));
   const dbPath = path.join(dir, 'bambu-controller.db');
@@ -120,12 +123,17 @@ const LAST_UNVERSIONED_SCHEMA = `
   CREATE INDEX push_subscriptions_user ON push_subscriptions(user_id);
 `;
 
-test('a fresh database ends at the latest version with the pre-versioning schema', () => {
+test('a fresh database ends at the latest version', () => {
   const { dir, dbPath, db } = tempDb();
   assert.equal(migrate(db, { dbPath }), LATEST_VERSION);
   assert.equal(getUserVersion(db), LATEST_VERSION);
   // Nothing to protect on a fresh install.
   assert.deepEqual(fs.readdirSync(dir).filter((f) => f.includes('.bak-v')), []);
+});
+
+test('the baseline migration on a fresh database gives the pre-versioning schema', () => {
+  const { db } = tempDb();
+  assert.equal(migrate(db, {}, BASELINE), 1);
 
   const reference = new DatabaseSync(':memory:');
   reference.exec(LAST_UNVERSIONED_SCHEMA);
@@ -160,7 +168,7 @@ test('a database from the oldest release is upgraded in place and keeps its rows
   db.prepare(`INSERT INTO audit_log (at, user_id, username, ip, action) VALUES (300, 1, 'admin', '192.0.2.1', 'login')`).run();
   assert.equal(getUserVersion(db), 0);
 
-  assert.equal(migrate(db, { dbPath }), LATEST_VERSION);
+  assert.equal(migrate(db, { dbPath }, BASELINE), 1);
 
   const reference = new DatabaseSync(':memory:');
   reference.exec(LAST_UNVERSIONED_SCHEMA);
@@ -206,8 +214,38 @@ test('a database from the last pre-versioning release is stamped without changes
   const { db } = tempDb();
   db.exec(LAST_UNVERSIONED_SCHEMA);
   const before = schemaOf(db);
-  assert.equal(migrate(db), LATEST_VERSION);
+  assert.equal(migrate(db, {}, BASELINE), 1);
   assert.deepEqual(schemaOf(db), before);
+});
+
+test('version 2: existing users become admins, account links are constrained', () => {
+  const { db } = tempDb();
+  migrate(db, {}, BASELINE);
+  db.prepare(`INSERT INTO users (id, username, password_hash, created_at) VALUES (1, 'admin', 'hash', 100)`).run();
+  db.prepare(`INSERT INTO users (id, username, password_hash, created_at) VALUES (2, 'bob', 'hash', 200)`).run();
+  assert.equal(migrate(db), 2);
+
+  assert.deepEqual(
+    db.prepare('SELECT username, role FROM users ORDER BY id').all().map((r) => ({ ...r })),
+    [
+      { username: 'admin', role: 'admin' },
+      { username: 'bob', role: 'admin' },
+    ],
+  );
+  assert.throws(() => db.prepare(`UPDATE users SET role = 'root' WHERE id = 2`).run(), /CHECK constraint/);
+
+  const insert = db.prepare(
+    'INSERT INTO account_links (token_hash, kind, role, user_id, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, 1, 0, 1)',
+  );
+  insert.run('a', 'invite', 'viewer', null);
+  insert.run('b', 'reset', null, 2);
+  assert.throws(() => insert.run('c', 'invite', null, null), /CHECK constraint/);
+  assert.throws(() => insert.run('d', 'reset', 'admin', 2), /CHECK constraint/);
+  // A user's pending reset goes with the user; their invitations stay, without an author.
+  db.prepare('DELETE FROM users WHERE id = 1').run();
+  assert.deepEqual({ ...db.prepare('SELECT created_by FROM account_links WHERE token_hash = ?').get('a') }, { created_by: null });
+  db.prepare('DELETE FROM users WHERE id = 2').run();
+  assert.equal(db.prepare('SELECT 1 FROM account_links WHERE token_hash = ?').get('b'), undefined);
 });
 
 test('a database newer than the code is refused', () => {

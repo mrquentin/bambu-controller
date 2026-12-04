@@ -1,5 +1,5 @@
 import { pruneAudit } from './audit.ts';
-import { pruneLoginFailures, pruneSessions } from './auth.ts';
+import { pruneAccountLinks, pruneLoginFailures, pruneSessions } from './auth.ts';
 import { buildApp } from './app.ts';
 import { config } from './config.ts';
 import { manager } from './manager.ts';
@@ -9,6 +9,7 @@ const app = await buildApp();
 manager.init();
 const housekeeping = () => {
   pruneSessions();
+  pruneAccountLinks();
   pruneAudit();
   pruneLoginFailures();
 };
