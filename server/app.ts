@@ -11,6 +11,7 @@ import { SESSION_COOKIE, requireAuth, userFromToken } from './auth.ts';
 import { config } from './config.ts';
 import { HttpError } from './http-error.ts';
 import { log } from './log.ts';
+import { authenticateByProxy } from './proxy-auth.ts';
 import { accountRoutes, authRoutes } from './routes/auth.ts';
 import { backupRoutes } from './routes/backup.ts';
 import { controlRoutes } from './routes/control.ts';
@@ -108,6 +109,7 @@ export async function buildApp() {
 
   app.decorateRequest('user', null);
   app.decorateRequest('apiToken', null);
+  app.decorateRequest('proxyAuth', false);
   app.addHook('onRequest', async (request, reply) => {
     // Set on the raw response so hijacked streaming responses (SSE, camera,
     // video) carry the same headers.
@@ -119,7 +121,8 @@ export async function buildApp() {
     // decides, a session cookie sent along is ignored.
     const bearer = bearerToken(request.headers.authorization);
     if (bearer === undefined) {
-      request.user = userFromToken(request.cookies[SESSION_COOKIE]);
+      // A trusted reverse proxy's header (AUTH_PROXY_HEADER) wins over the session cookie.
+      if (!authenticateByProxy(request)) request.user = userFromToken(request.cookies[SESSION_COOKIE]);
       return;
     }
     const blocked = apiTokenBlockedFor(request.ip);

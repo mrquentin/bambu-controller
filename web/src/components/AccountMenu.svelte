@@ -3,8 +3,8 @@
   import { t } from '../lib/i18n.svelte';
   import { route } from '../lib/router.svelte';
 
-  /** Top-right account button: who is signed in, Settings and Log out. */
-  let { user, onLogout }: { user: SessionUser; onLogout: () => void } = $props();
+  /** Top-right account button: who is signed in, Settings and Log out (not when the reverse proxy signs in). */
+  let { user, proxy = false, onLogout }: { user: SessionUser; proxy?: boolean; onLogout: () => void } = $props();
 
   let open = $state(false);
   let root = $state<HTMLElement | null>(null);
@@ -53,7 +53,11 @@
         <div class="muted small">{t(`role.${user.role}`)}</div>
       </div>
       <a role="menuitem" href="#/settings" onclick={() => (open = false)}>{t('nav.settings')}</a>
-      <button role="menuitem" onclick={onLogout}>{t('nav.logout')}</button>
+      {#if proxy}
+        <div class="muted small proxy" role="note">{t('account.viaProxy')}</div>
+      {:else}
+        <button role="menuitem" onclick={onLogout}>{t('nav.logout')}</button>
+      {/if}
     </div>
   {/if}
 </div>
@@ -88,6 +92,9 @@
     z-index: 20;
     display: flex;
     flex-direction: column;
+  }
+  .proxy {
+    padding: 8px 10px;
   }
   .who {
     padding: 8px 10px 10px;

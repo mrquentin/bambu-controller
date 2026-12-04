@@ -64,6 +64,23 @@
     }
   }
 
+  async function resetTwoFactor(u: UserInfo) {
+    const ok = await confirmAction({
+      title: t('users.confirmReset2faTitle', { name: u.username }),
+      message: t('users.confirmReset2fa'),
+      confirmLabel: t('users.reset2fa'),
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await api(`/api/users/${u.id}/2fa`, { method: 'DELETE' });
+      toast(t('users.twoFactorReset', { name: u.username }), 'success');
+      load();
+    } catch (err) {
+      toastError(err);
+    }
+  }
+
   async function remove(u: UserInfo) {
     const ok = await confirmAction({
       title: t('settings.confirmDeleteUserTitle', { name: u.username }),
@@ -105,6 +122,7 @@
         <tr>
           <td>
             {u.username} {#if u.id === user.id}<span class="muted small">{t('settings.you')}</span>{/if}
+            {#if u.twoFactor}<span class="badge plain tone-ok" title={t('twoFactor.title')}>{t('users.twoFactorBadge')}</span>{/if}
             {#if editing?.id === u.id}
               <form class="row email-edit" onsubmit={(e) => saveEmail(e, u)}>
                 <input
@@ -147,6 +165,7 @@
                 <button class="small" onclick={() => createReset(u, true)}>{t('users.emailReset')}</button>
               {/if}
               <button class="small" onclick={() => createReset(u, false)}>{t('users.resetLink')}</button>
+              {#if u.twoFactor}<button class="small" onclick={() => resetTwoFactor(u)}>{t('users.reset2fa')}</button>{/if}
               <button class="small danger" onclick={() => remove(u)}>{t('common.delete')}</button>
             {/if}
           </td>

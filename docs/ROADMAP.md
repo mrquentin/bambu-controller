@@ -20,8 +20,10 @@ Legend: ☐ todo · ◐ in progress · ☑ done
   Backup (admins): one JSON file encrypted under a passphrase (scrypt + AES-256-GCM), also
   holding push subscriptions and their key; strict checks before a one-transaction restore,
   safety copy of the database, everyone signed out (branch `feat/backup-restore`).
-- ☐ **Stronger login**: passkeys or TOTP; optional OIDC or reverse-proxy forward-auth
-  (Authelia, Authentik).
+- ◐ **Stronger login**: TOTP two-factor authentication with recovery codes and admin reset,
+  and reverse-proxy forward-auth (Authelia, Authentik) with trusted proxy addresses,
+  optional account creation and roles from groups (branch `feat/stronger-login`).
+  Later: passkeys (WebAuthn); OIDC sign-in; an option to require 2FA for admins.
 
 ## 2. Integrations
 

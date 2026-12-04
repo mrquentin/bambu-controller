@@ -25,6 +25,7 @@
     setupRequired: false,
     user: null,
     mail: false,
+    proxy: false,
   });
 
   // Server unreachable on startup: keep "Loading…" (the offline banner explains) and retry on reconnect.
@@ -32,7 +33,7 @@
   async function refreshAuth() {
     try {
       const s = await api('/api/auth/state');
-      auth = { loading: false, setupRequired: s.setupRequired, user: s.user, mail: s.mail };
+      auth = { loading: false, setupRequired: s.setupRequired, user: s.user, mail: s.mail, proxy: s.proxy };
     } catch (err) {
       if (err instanceof NetworkError && auth.loading) retryAuth = true;
       else auth = { ...auth, loading: false };
@@ -63,6 +64,7 @@
   $effect.pre(() => {
     session.user = auth.user;
     session.mail = auth.mail;
+    session.proxy = auth.proxy;
     session.refresh = refreshAuth;
   });
 
@@ -102,7 +104,7 @@
     <span class="spacer"></span>
     <ThemeSwitcher />
     <a class="btn small nav-history" href="#/history">{t('nav.history')}</a>
-    <AccountMenu user={auth.user} onLogout={logout} />
+    <AccountMenu user={auth.user} proxy={auth.proxy} onLogout={logout} />
   </nav>
 
   {#if route.path === '/'}

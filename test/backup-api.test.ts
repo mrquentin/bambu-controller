@@ -15,7 +15,7 @@ import { db, dbPath } from '../server/db.ts';
 import { manager } from '../server/manager.ts';
 import { LATEST_VERSION } from '../server/migrations.ts';
 import { getVapidKeys } from '../server/push.ts';
-import { decrypt, encrypt } from '../server/secrets.ts';
+import { decrypt, encrypt, keyedHash } from '../server/secrets.ts';
 
 /** Settings backup export / import (in-memory requests, temp database). */
 let app: FastifyInstance;
@@ -79,7 +79,11 @@ async function exportBackup(body: object = { passphrase: PASSPHRASE }) {
 /** Everything a backup carries, access codes decrypted. */
 function snapshot() {
   return {
-    users: db.prepare('SELECT id, username, password_hash, role, email, created_at FROM users ORDER BY id').all(),
+    users: (
+      db.prepare('SELECT id, username, password_hash, role, email, created_at, totp_secret, totp_last_step, totp_enabled_at FROM users ORDER BY id').all() as {
+        totp_secret: string | null;
+      }[]
+    ).map((u) => ({ ...u, totp_secret: u.totp_secret && decrypt(u.totp_secret) })),
     printers: (db.prepare('SELECT * FROM printers ORDER BY id').all() as { access_code: string }[]).map((p) => ({
       ...p,
       access_code: decrypt(p.access_code),
@@ -87,6 +91,7 @@ function snapshot() {
     jobs: db.prepare('SELECT * FROM print_jobs ORDER BY id').all(),
     push: db.prepare('SELECT * FROM push_subscriptions ORDER BY id').all(),
     tokens: db.prepare('SELECT * FROM api_tokens ORDER BY id').all(),
+    recoveryCodes: db.prepare('SELECT * FROM recovery_codes ORDER BY 1, 2').all(),
   };
 }
 
@@ -141,6 +146,12 @@ before(async () => {
   db.prepare(
     "INSERT INTO api_tokens (user_id, name, token_hash, hint, role, created_at, expires_at) VALUES (2, 'Home Assistant', ?, 'bc_abcd', 'viewer', 60, NULL)",
   ).run(crypto.createHash('sha256').update('bc_test-token').digest('hex'));
+  // The operator has two-factor authentication on, with two recovery codes left.
+  db.prepare('UPDATE users SET totp_secret = ?, totp_last_step = 123, totp_enabled_at = 70 WHERE id = 2').run(encrypt('JBSWY3DPEHPK3PXP'));
+  db.prepare('INSERT INTO recovery_codes (user_id, code_hash) VALUES (2, ?), (2, ?)').run(
+    keyedHash('recovery-code', 'aaaa-bbbb-cccc'),
+    keyedHash('recovery-code', 'dddd-eeee-ffff'),
+  );
   getVapidKeys();
   db.prepare(
     "INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth, user_agent, on_started, created_at) VALUES (2, 'https://push.example.com/abc', 'pkey', 'akey', 'Firefox', 1, 50)",
@@ -198,6 +209,8 @@ describe('backup import', () => {
     db.prepare('DELETE FROM print_jobs').run();
     db.prepare('DELETE FROM push_subscriptions').run();
     db.prepare('DELETE FROM api_tokens').run();
+    db.prepare('DELETE FROM recovery_codes').run();
+    db.prepare('UPDATE users SET totp_secret = NULL, totp_enabled_at = NULL').run();
     assert.equal((await call('admin', 'POST', '/api/users', { username: 'later', password: PASSWORD })).statusCode, 200);
 
     const res = await importBackup('admin', file);
@@ -213,7 +226,11 @@ describe('backup import', () => {
     assert.equal((await call('admin', 'GET', '/api/printers')).statusCode, 401);
     assert.equal((await call('operator', 'GET', '/api/printers')).statusCode, 401);
     await login('admin');
-    await login('operator');
+    // Two-factor authentication stays on: the password alone isn't enough.
+    const operator = await call(null, 'POST', '/api/auth/login', { username: 'operator', password: PASSWORD });
+    assert.equal(operator.statusCode, 200, operator.body);
+    assert.equal(operator.json().twoFactor, true);
+    assert.match((db.prepare('SELECT totp_secret FROM users WHERE id = 2').get() as { totp_secret: string }).totp_secret, /^enc:v1:/);
     // API tokens keep working (only their hash is stored, not tied to APP_SECRET).
     const bearer = await app.inject({ method: 'GET', url: '/api/v1/printers', headers: { authorization: 'Bearer bc_test-token' } });
     assert.equal(bearer.statusCode, 200, bearer.body);
@@ -297,11 +314,19 @@ describe('backup import', () => {
   it('restores a backup from before API tokens (schema 3) with no tokens', async () => {
     const file = reseal(await exportBackup(), (data, header) => {
       delete data.apiTokens;
+      delete data.recoveryCodes;
+      delete data.recoveryKeyId;
+      for (const user of data.users as Record<string, unknown>[]) {
+        delete user.totp_secret;
+        delete user.totp_last_step;
+        delete user.totp_enabled_at;
+      }
       header.schemaVersion = 3;
     });
     const res = await importBackup('admin', file);
     assert.equal(res.statusCode, 200, res.body);
     assert.equal(snapshot().tokens.length, 0);
+    assert.equal(snapshot().recoveryCodes.length, 0);
     await login('admin');
     // ...but a schema 4+ backup must carry the table.
     const missing = reseal(await exportBackup(), (data) => {
@@ -310,6 +335,19 @@ describe('backup import', () => {
     const refused = await importBackup('admin', missing);
     assert.equal(refused.statusCode, 400);
     assert.match(refused.json().error, /missing field "apiTokens"/);
+  });
+
+  it('leaves out recovery codes hashed under another APP_SECRET, keeping 2FA on', async () => {
+    db.prepare('UPDATE users SET totp_secret = ?, totp_enabled_at = 70 WHERE id = 2').run(encrypt('JBSWY3DPEHPK3PXP'));
+    db.prepare('INSERT INTO recovery_codes (user_id, code_hash) VALUES (2, ?)').run(keyedHash('recovery-code', 'aaaa-bbbb-cccc'));
+    const file = reseal(await exportBackup(), (data) => {
+      data.recoveryKeyId = 'from-another-server';
+    });
+    const res = await importBackup('admin', file);
+    assert.equal(res.statusCode, 200, res.body);
+    assert.equal(snapshot().recoveryCodes.length, 0);
+    assert.ok((db.prepare('SELECT totp_enabled_at FROM users WHERE id = 2').get() as { totp_enabled_at: number | null }).totp_enabled_at);
+    await login('admin');
   });
 
   it('restores under a different APP_SECRET', async () => {

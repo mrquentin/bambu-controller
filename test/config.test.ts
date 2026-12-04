@@ -103,6 +103,62 @@ describe('configuration from environment variables', () => {
     });
   });
 
+  describe('reverse-proxy sign-in (AUTH_PROXY_*)', () => {
+    const PROXY = { AUTH_PROXY_HEADER: 'Remote-User', AUTH_PROXY_TRUSTED: '172.18.0.0/16' };
+
+    it('is off without AUTH_PROXY_HEADER, including blank Unraid fields', () => {
+      const c = loadConfig({ AUTH_PROXY_HEADER: '', AUTH_PROXY_TRUSTED: '', AUTH_PROXY_AUTO_CREATE: '', AUTH_PROXY_DEFAULT_ROLE: '' });
+      assert.equal(c.proxyAuth, null);
+    });
+
+    it('reads the settings with defaults (no auto-creation, viewer)', () => {
+      const c = loadConfig({ ...PROXY, AUTH_PROXY_TRUSTED: ' 172.18.0.0/16,10.0.0.5  FD00::/8 ' });
+      assert.deepEqual(c.proxyAuth, {
+        header: 'remote-user',
+        trusted: ['172.18.0.0/16', '10.0.0.5/32', 'fd00::/8'],
+        autoCreate: false,
+        defaultRole: 'viewer',
+        emailHeader: null,
+        groupsHeader: null,
+        roleGroups: { admin: [], operator: [], viewer: [] },
+      });
+    });
+
+    it('reads auto-creation, email and group mapping', () => {
+      const c = loadConfig({
+        ...PROXY,
+        AUTH_PROXY_AUTO_CREATE: 'true',
+        AUTH_PROXY_DEFAULT_ROLE: 'operator',
+        AUTH_PROXY_EMAIL_HEADER: 'Remote-Email',
+        AUTH_PROXY_GROUPS_HEADER: 'Remote-Groups',
+        AUTH_PROXY_ADMIN_GROUPS: 'admins, printer-admins',
+        AUTH_PROXY_VIEWER_GROUPS: 'family',
+      });
+      assert.equal(c.proxyAuth.autoCreate, true);
+      assert.equal(c.proxyAuth.defaultRole, 'operator');
+      assert.equal(c.proxyAuth.emailHeader, 'remote-email');
+      assert.equal(c.proxyAuth.groupsHeader, 'remote-groups');
+      assert.deepEqual(c.proxyAuth.roleGroups, { admin: ['admins', 'printer-admins'], operator: [], viewer: ['family'] });
+    });
+
+    it('fails fast on incomplete or invalid settings', () => {
+      assert.throws(() => loadConfig({ AUTH_PROXY_HEADER: 'Remote-User' }), /AUTH_PROXY_TRUSTED is required/);
+      assert.throws(() => loadConfig({ AUTH_PROXY_TRUSTED: '10.0.0.1' }), /AUTH_PROXY_TRUSTED needs AUTH_PROXY_HEADER/);
+      assert.throws(() => loadConfig({ AUTH_PROXY_AUTO_CREATE: 'true', AUTH_PROXY_EMAIL_HEADER: 'X' }), /need AUTH_PROXY_HEADER/);
+      for (const trusted of ['10.0.0.300', '10.0.0.0/33', 'proxy.local', '10.0.0.0/8/1', 'fd00::/129', '10.0.0.0/x']) {
+        assert.throws(() => loadConfig({ ...PROXY, AUTH_PROXY_TRUSTED: trusted }), /Invalid AUTH_PROXY_TRUSTED entry/, trusted);
+      }
+      assert.throws(() => loadConfig({ ...PROXY, AUTH_PROXY_TRUSTED: '0.0.0.0/0' }), /must not trust every address/);
+      assert.throws(() => loadConfig({ ...PROXY, AUTH_PROXY_TRUSTED: '::/0' }), /must not trust every address/);
+      assert.throws(() => loadConfig({ ...PROXY, AUTH_PROXY_HEADER: 'Remote User' }), /Invalid AUTH_PROXY_HEADER/);
+      assert.throws(() => loadConfig({ ...PROXY, AUTH_PROXY_HEADER: 'Cookie' }), /Invalid AUTH_PROXY_HEADER/);
+      assert.throws(() => loadConfig({ ...PROXY, AUTH_PROXY_DEFAULT_ROLE: 'root' }), /Invalid AUTH_PROXY_DEFAULT_ROLE/);
+      assert.throws(() => loadConfig({ ...PROXY, AUTH_PROXY_ADMIN_GROUPS: 'admins' }), /need AUTH_PROXY_GROUPS_HEADER/);
+      assert.throws(() => loadConfig({ ...PROXY, AUTH_PROXY_GROUPS_HEADER: 'Remote-Groups' }), /needs at least one of/);
+      assert.throws(() => loadConfig({ ...PROXY, AUTH_PROXY_EMAIL_HEADER: 'remote-user' }), /must differ from AUTH_PROXY_HEADER/);
+    });
+  });
+
   describe('APP_SECRET_FILE', () => {
     const value = 'Zm9v YmFy+/base64-ish=='; // internal space on purpose
 

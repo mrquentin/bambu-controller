@@ -48,7 +48,7 @@ describe('API', () => {
 
   it('reports that first-run setup is required', async () => {
     const res = await app.inject({ method: 'GET', url: '/api/auth/state' });
-    assert.deepEqual(res.json(), { setupRequired: true, user: null, mail: false });
+    assert.deepEqual(res.json(), { setupRequired: true, user: null, mail: false, proxy: false });
   });
 
   it('rejects state-changing requests without the CSRF header', async () => {

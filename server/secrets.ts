@@ -4,7 +4,7 @@ import path from 'node:path';
 import { config } from './config.ts';
 
 /**
- * Encryption at rest for printer access codes (AES-256-GCM).
+ * Encryption at rest for printer access codes and two-factor keys (AES-256-GCM).
  *
  * Key source, in order:
  *  1. APP_SECRET env var, or the file named by APP_SECRET_FILE (any string;
@@ -52,6 +52,18 @@ export function decrypt(stored: string): string {
   try {
     return Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString('utf8');
   } catch {
-    throw new Error('Could not decrypt a stored access code — was APP_SECRET (APP_SECRET_FILE) or secret.key changed?');
+    throw new Error(
+      'Could not decrypt a stored secret (printer access code or two-factor key) — was APP_SECRET (APP_SECRET_FILE) or secret.key changed?',
+    );
   }
+}
+
+/**
+ * Keyed hash (HMAC-SHA-256 under a subkey derived for `purpose`) for values
+ * that are only ever compared, such as 2FA recovery codes: a copy of the
+ * database alone isn't enough to brute-force them.
+ */
+export function keyedHash(purpose: string, value: string): string {
+  const subkey = Buffer.from(crypto.hkdfSync('sha256', key, Buffer.alloc(0), `bambu-controller:${purpose}`, 32));
+  return crypto.createHmac('sha256', subkey).update(value).digest('hex');
 }

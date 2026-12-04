@@ -206,10 +206,11 @@ export function listUsers(): UserInfo[] {
     .prepare(
       `SELECT u.id, u.username, u.role, u.email, u.created_at AS createdAt,
               (SELECT MAX(s.last_seen_at) FROM sessions s WHERE s.user_id = u.id) AS lastSeenAt
+              , u.totp_secret IS NOT NULL AS twoFactor
        FROM users u ORDER BY u.username`,
     )
     .all()
-    .map((u) => ({ ...(u as unknown as UserInfo) }));
+    .map((u) => ({ ...(u as unknown as UserInfo), twoFactor: !!u.twoFactor }));
 }
 
 /** Returns the new user's id. */

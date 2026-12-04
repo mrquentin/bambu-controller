@@ -4,7 +4,7 @@
 
   /** Settings sections, grouped as in the side menu; `role` hides a group from lesser accounts. */
   export const SETTINGS_GROUPS = [
-    { label: 'settings.groupAccount', items: ['profile', 'password', 'sessions', 'tokens', 'notifications'] },
+    { label: 'settings.groupAccount', items: ['profile', 'password', 'two-factor', 'sessions', 'tokens', 'notifications'] },
     { label: 'settings.groupPreferences', items: ['appearance'] },
     { label: 'settings.groupAdmin', role: 'admin', items: ['users', 'invitations', 'mail', 'backup', 'security'] },
   ] as const satisfies readonly { label: MessageKey; role?: Role; items: readonly string[] }[];
@@ -28,6 +28,7 @@
   import Password from '../components/settings/Password.svelte';
   import SecurityLog from '../components/settings/SecurityLog.svelte';
   import Sessions from '../components/settings/Sessions.svelte';
+  import TwoFactor from '../components/settings/TwoFactor.svelte';
   import Users from '../components/settings/Users.svelte';
 
   let { section, user }: { section: string | undefined; user: SessionUser } = $props();
@@ -35,6 +36,7 @@
   const TITLES: Record<SettingsSection, MessageKey> = {
     profile: 'profile.title',
     password: 'settings.sectionPassword',
+    'two-factor': 'twoFactor.title',
     sessions: 'settings.sessions',
     tokens: 'tokens.title',
     notifications: 'notif.title',
@@ -83,6 +85,7 @@
       {#key current}
         {#if current === 'profile'}<Profile {user} />
         {:else if current === 'password'}<Password />
+        {:else if current === 'two-factor'}<TwoFactor />
         {:else if current === 'sessions'}<Sessions />
         {:else if current === 'tokens'}<ApiTokens />
         {:else if current === 'notifications'}<Notifications />
