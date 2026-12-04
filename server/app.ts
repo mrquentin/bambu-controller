@@ -130,7 +130,7 @@ export async function buildApp() {
     const bearer = bearerToken(request.headers.authorization);
     if (bearer === undefined) {
       // A trusted reverse proxy's header (AUTH_PROXY_HEADER) wins over the session cookie.
-      if (!authenticateByProxy(request)) request.user = userFromToken(request.cookies[SESSION_COOKIE]);
+      if (!(await authenticateByProxy(request))) request.user = await userFromToken(request.cookies[SESSION_COOKIE]);
       return;
     }
     const blocked = apiTokenBlockedFor(request.ip);
@@ -138,10 +138,10 @@ export async function buildApp() {
       reply.header('Retry-After', String(Math.ceil(blocked / 1000)));
       return reply.code(429).send({ error: `Too many invalid API tokens. Try again in ${Math.ceil(blocked / 60_000)} min.` });
     }
-    const found = bearer ? userFromApiToken(bearer, request.ip) : null;
+    const found = bearer ? await userFromApiToken(bearer, request.ip) : null;
     if (!found) {
       if (recordApiTokenFailure(request.ip)) {
-        audit(request, { action: 'auth.token', outcome: 'blocked', username: null, detail: { lockout: true } });
+        await audit(request, { action: 'auth.token', outcome: 'blocked', username: null, detail: { lockout: true } });
       }
       reply.header('WWW-Authenticate', 'Bearer error="invalid_token"');
       return reply.code(401).send({ error: 'Invalid or expired API token' });

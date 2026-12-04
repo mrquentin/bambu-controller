@@ -13,11 +13,13 @@
     "build": "vite build",
     "start": "node server/index.ts",
     "check": "tsc -p tsconfig.json && svelte-check --tsconfig ./tsconfig.web.json",
+    "db:copy": "node server/copy-database.ts",
     "fake-printer": "node scripts/fake-printer.ts",
     "icons": "node scripts/build-icons.ts",
     "sbom": "npm sbom --sbom-format=cyclonedx --omit=dev > sbom.json",
     "audit": "npm audit --omit=dev --audit-level=moderate && node scripts/audit-dev.mjs",
     "test": "node --import ./test/setup.ts --test --test-reporter=spec \"test/**/*.test.ts\"",
+    "test:postgres": "node --import ./test/setup-postgres.ts --test --test-reporter=spec \"test/**/*.test.ts\"",
     "test:e2e": "playwright test"
   },
   "dependencies": {
@@ -29,15 +31,19 @@
     "fastify": "5.12.8",
     "mqtt": "5.16.1",
     "nodemailer": "10.6.1",
+    "pg": "8.23.1",
     "pino": "10.4.0",
     "uqr": "0.1.3"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "0.5.16",
+    "@electric-sql/pglite-socket": "0.2.19",
     "@playwright/test": "1.65.1",
     "@resvg/resvg-js": "2.6.2",
     "@semantic-release/exec": "7.1.0",
     "@sveltejs/vite-plugin-svelte": "7.3.2",
     "@types/node": "24.19.4",
+    "@types/pg": "8.23.1",
     "aedes": "1.2.0",
     "concurrently": "10.0.7",
     "conventional-changelog-conventionalcommits": "9.3.1",

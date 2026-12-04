@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { PUSH_EVENTS, type PushDevice, type PushEventKind, type PushPreferences } from '../shared/api.ts';
 import { config } from './config.ts';
+import type { Queryable } from './database/types.ts';
 import { db } from './db.ts';
 import { HttpError } from './http-error.ts';
 import { log } from './log.ts';
@@ -85,7 +86,8 @@ export function getVapidKeys(): VapidKeys {
       return vapidKeys;
     } catch {
       log.warn('Push: vapid.key is unreadable (APP_SECRET changed?); generating a new key. Devices must re-enable notifications.');
-      db.prepare('DELETE FROM push_subscriptions').run();
+      // Not awaited (this runs synchronously); the old subscriptions are useless either way.
+      db.run('DELETE FROM push_subscriptions').catch((err) => log.error({ err: (err as Error).message }, 'Push: could not drop old subscriptions'));
       fs.rmSync(file, { force: true });
     }
   }
@@ -166,16 +168,12 @@ export async function parseSubscription(subscription: BrowserSubscription): Prom
   return problem ?? { endpoint, p256dh, auth };
 }
 
-export function listSubscriptions(userId: number): PushDevice[] {
-  return (
-    db.prepare('SELECT * FROM push_subscriptions WHERE user_id = ? ORDER BY created_at').all(userId) as unknown as PushSubscriptionRow[]
-  ).map(publicView);
+export async function listSubscriptions(userId: number): Promise<PushDevice[]> {
+  return (await db.all<PushSubscriptionRow>('SELECT * FROM push_subscriptions WHERE user_id = ? ORDER BY created_at', userId)).map(publicView);
 }
 
 function ownSubscription(userId: number, id: number) {
-  return db.prepare('SELECT * FROM push_subscriptions WHERE id = ? AND user_id = ?').get(id, userId) as unknown as
-    | PushSubscriptionRow
-    | undefined;
+  return db.get<PushSubscriptionRow>('SELECT * FROM push_subscriptions WHERE id = ? AND user_id = ?', id, userId);
 }
 
 /**
@@ -183,67 +181,63 @@ function ownSubscription(userId: number, id: number) {
  * `replaces` is the previous endpoint of the same device when the browser
  * rotated its subscription: its preferences carry over and the old row goes.
  */
-export function saveSubscription(
+export async function saveSubscription(
   userId: number,
   input: SubscriptionInput,
   userAgent: string | null,
   replaces?: string,
-): PushDevice {
-  const existing = db.prepare('SELECT id FROM push_subscriptions WHERE endpoint = ?').get(input.endpoint);
-  const old = replaces
-    ? (db.prepare('SELECT * FROM push_subscriptions WHERE endpoint = ? AND user_id = ?').get(replaces, userId) as unknown as
-        | PushSubscriptionRow
-        | undefined)
-    : undefined;
-  const count = (db.prepare('SELECT COUNT(*) AS n FROM push_subscriptions WHERE user_id = ?').get(userId) as { n: number }).n;
-  if (!existing && !old && count >= MAX_SUBSCRIPTIONS_PER_USER) {
-    throw new HttpError(400, `At most ${MAX_SUBSCRIPTIONS_PER_USER} devices per user; remove one first`);
-  }
+): Promise<PushDevice> {
   const ua = userAgent ? userAgent.slice(0, 300) : null;
-  db.exec('BEGIN');
-  try {
-    db.prepare(
+  const row = await db.transaction(async (tx) => {
+    const existing = await tx.get('SELECT id FROM push_subscriptions WHERE endpoint = ?', input.endpoint);
+    const old = replaces ? await tx.get<PushSubscriptionRow>('SELECT * FROM push_subscriptions WHERE endpoint = ? AND user_id = ?', replaces, userId) : undefined;
+    const count = (await tx.get<{ n: number }>('SELECT COUNT(*) AS n FROM push_subscriptions WHERE user_id = ?', userId))!.n;
+    if (!existing && !old && count >= MAX_SUBSCRIPTIONS_PER_USER) {
+      throw new HttpError(400, `At most ${MAX_SUBSCRIPTIONS_PER_USER} devices per user; remove one first`);
+    }
+    await tx.run(
       `INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth, user_agent, created_at) VALUES (?, ?, ?, ?, ?, ?)
        ON CONFLICT(endpoint) DO UPDATE SET
          user_id = excluded.user_id, p256dh = excluded.p256dh, auth = excluded.auth, user_agent = excluded.user_agent`,
-    ).run(userId, input.endpoint, input.p256dh, input.auth, ua, Date.now());
+      userId,
+      input.endpoint,
+      input.p256dh,
+      input.auth,
+      ua,
+      Date.now(),
+    );
     if (old && old.endpoint !== input.endpoint) {
-      setPreferencesWhere('endpoint = ?', [input.endpoint], preferencesOf(old));
-      db.prepare('DELETE FROM push_subscriptions WHERE id = ?').run(old.id);
+      await setPreferencesWhere(tx, 'endpoint = ?', [input.endpoint], preferencesOf(old));
+      await tx.run('DELETE FROM push_subscriptions WHERE id = ?', old.id);
     }
-    db.exec('COMMIT');
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
-  }
-  const row = db.prepare('SELECT * FROM push_subscriptions WHERE endpoint = ?').get(input.endpoint) as unknown as PushSubscriptionRow;
+    return (await tx.get<PushSubscriptionRow>('SELECT * FROM push_subscriptions WHERE endpoint = ?', input.endpoint))!;
+  });
   return publicView(row);
 }
 
-function setPreferencesWhere(where: string, params: (string | number)[], prefs: Partial<PushPreferences>) {
+async function setPreferencesWhere(q: Queryable, where: string, params: (string | number)[], prefs: Partial<PushPreferences>) {
   const entries = Object.entries(prefs) as [PushEventKind, boolean][];
   if (!entries.length) return;
   // Column names come from the fixed PUSH_EVENTS list, never from input.
   const sets = entries.map(([k]) => `${column(k)} = ?`).join(', ');
-  db.prepare(`UPDATE push_subscriptions SET ${sets} WHERE ${where}`).run(...entries.map(([, v]) => (v ? 1 : 0)), ...params);
+  await q.run(`UPDATE push_subscriptions SET ${sets} WHERE ${where}`, ...entries.map(([, v]) => (v ? 1 : 0)), ...params);
 }
 
-export function updatePreferences(userId: number, id: number, prefs: Partial<PushPreferences>): PushDevice | null {
-  if (!ownSubscription(userId, id)) return null;
-  setPreferencesWhere('id = ?', [id], prefs);
-  return publicView(ownSubscription(userId, id)!);
+export async function updatePreferences(userId: number, id: number, prefs: Partial<PushPreferences>): Promise<PushDevice | null> {
+  if (!(await ownSubscription(userId, id))) return null;
+  await setPreferencesWhere(db, 'id = ?', [id], prefs);
+  const row = await ownSubscription(userId, id);
+  return row ? publicView(row) : null;
 }
 
 /** Returns the deleted subscription (for the audit log), or null when it isn't the user's. */
-export function deleteSubscription(userId: number, id: number): PushDevice | null {
-  const row = ownSubscription(userId, id);
-  if (!row) return null;
-  db.prepare('DELETE FROM push_subscriptions WHERE id = ?').run(id);
-  return publicView(row);
+export async function deleteSubscription(userId: number, id: number): Promise<PushDevice | null> {
+  const row = await db.get<PushSubscriptionRow>('DELETE FROM push_subscriptions WHERE id = ? AND user_id = ? RETURNING *', id, userId);
+  return row ? publicView(row) : null;
 }
 
-function subscriptionsFor(kind: PushEventKind): PushSubscriptionRow[] {
-  return db.prepare(`SELECT * FROM push_subscriptions WHERE ${column(kind)} = 1`).all() as unknown as PushSubscriptionRow[];
+function subscriptionsFor(kind: PushEventKind): Promise<PushSubscriptionRow[]> {
+  return db.all<PushSubscriptionRow>(`SELECT * FROM push_subscriptions WHERE ${column(kind)} = 1`);
 }
 
 // ---------------------------------------------------------------- delivery
@@ -288,11 +282,11 @@ export async function deliver(row: PushSubscriptionRow, message: PushMessage): P
     });
     await res.body?.cancel().catch(() => {});
     if (res.status >= 200 && res.status < 300) {
-      db.prepare('UPDATE push_subscriptions SET last_success_at = ? WHERE id = ?').run(Date.now(), row.id);
+      await db.run('UPDATE push_subscriptions SET last_success_at = ? WHERE id = ?', Date.now(), row.id);
       return 'sent';
     }
     if (res.status === 404 || res.status === 410) {
-      db.prepare('DELETE FROM push_subscriptions WHERE id = ?').run(row.id);
+      await db.run('DELETE FROM push_subscriptions WHERE id = ?', row.id);
       log.info({ push: { host, subscription: row.id, status: res.status } }, 'push subscription expired, removed');
       return 'gone';
     }
@@ -305,7 +299,7 @@ export async function deliver(row: PushSubscriptionRow, message: PushMessage): P
 }
 
 export async function sendTest(userId: number, id: number): Promise<DeliveryResult | null> {
-  const row = ownSubscription(userId, id);
+  const row = await ownSubscription(userId, id);
   if (!row) return null;
   return deliver(row, {
     title: 'Bambu Controller',
@@ -321,5 +315,12 @@ export async function sendTest(userId: number, id: number): Promise<DeliveryResu
 
 /** Send a printer event's message to every subscription that wants it. Never throws. */
 export async function pushToSubscribers(message: PushMessage & { kind: PushEventKind }): Promise<void> {
-  await Promise.all(subscriptionsFor(message.kind).map((row) => deliver(row, message)));
+  let rows: PushSubscriptionRow[];
+  try {
+    rows = await subscriptionsFor(message.kind);
+  } catch (err) {
+    log.error({ err: (err as Error).message }, 'push: could not read the subscriptions');
+    return;
+  }
+  await Promise.all(rows.map((row) => deliver(row, message)));
 }

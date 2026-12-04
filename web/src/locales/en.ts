@@ -694,7 +694,7 @@ export const en = {
   'backup.exported': 'Backup saved as {name}',
   'backup.importTitle': 'Restore a backup',
   'backup.importHint':
-    "Replaces all printers, users, print history and notification devices with the backup's. Everyone is signed out, you included: sign in again with an account from the backup. A copy of the current database is kept next to it (bambu-controller.db.bak-restore).",
+    "Replaces all printers, users, print history and notification devices with the backup's. Everyone is signed out, you included: sign in again with an account from the backup. With the built-in SQLite database, a copy of the current one is kept next to it (bambu-controller.db.bak-restore); with PostgreSQL, back it up first (pg_dump).",
   'backup.file': 'Backup file',
   'backup.restore': 'Restore',
   'backup.confirmTitle': 'Replace all data with this backup?',

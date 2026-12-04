@@ -3,6 +3,7 @@ import { pruneAudit } from './audit.ts';
 import { pruneAccountLinks, pruneLoginFailures, pruneSessions } from './auth.ts';
 import { buildApp } from './app.ts';
 import { config } from './config.ts';
+import { db } from './db.ts';
 import { manager } from './manager.ts';
 import { startMqttBridge, stopMqttBridge } from './mqtt-bridge.ts';
 import { pruneOidcStates } from './oidc.ts';
@@ -11,21 +12,26 @@ import { pruneWebauthnChallenges } from './webauthn.ts';
 
 const app = await buildApp();
 
-manager.init();
+await manager.init();
 startMqttBridge(manager);
-const housekeeping = () => {
-  pruneSessions();
-  pruneAccountLinks();
-  pruneLoginChallenges();
-  pruneWebauthnChallenges();
-  pruneOidcStates();
-  pruneAudit();
+const housekeeping = async () => {
   pruneLoginFailures();
-  pruneApiTokens();
   pruneApiTokenFailures();
+  try {
+    await pruneSessions();
+    await pruneAccountLinks();
+    await pruneLoginChallenges();
+    await pruneWebauthnChallenges();
+    await pruneOidcStates();
+    await pruneAudit();
+    await pruneApiTokens();
+  } catch (err) {
+    // A database outage (PostgreSQL restarting): the next round catches up.
+    app.log.error({ err: (err as Error).message }, 'housekeeping failed');
+  }
 };
-housekeeping();
-setInterval(housekeeping, 15 * 60 * 1000).unref();
+await housekeeping();
+setInterval(() => void housekeeping(), 15 * 60 * 1000).unref();
 
 if (!config.cookieSecure) {
   app.log.warn('Serving over plain HTTP. Use HTTPS (TLS_CERT_FILE/TLS_KEY_FILE or a reverse proxy) outside a trusted LAN.');
@@ -34,8 +40,9 @@ if (!config.cookieSecure) {
 const shutdown = async () => {
   // First, so the bridge marks itself offline while it can still publish.
   await stopMqttBridge().catch(() => {});
-  manager.shutdown();
+  await manager.shutdown();
   await app.close();
+  await db.close().catch(() => {});
   process.exit(0);
 };
 process.on('SIGINT', shutdown);
@@ -62,5 +69,5 @@ if (config.mqtt) {
   );
 }
 
-app.log.info(`Bambu Controller ${config.version}`);
+app.log.info(`Bambu Controller ${config.version}, database: ${db.dialect === 'postgres' ? db.description : `SQLite (${db.description})`}`);
 await app.listen({ port: config.port, host: config.host });

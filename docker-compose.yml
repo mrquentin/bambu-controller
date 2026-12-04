@@ -48,6 +48,10 @@ services:
       # MQTT_URL: mqtt://homeassistant.local:1883
       # MQTT_USERNAME: bambu
       # MQTT_PASSWORD: ${MQTT_PASSWORD}
+      # Optional: keep the data in your PostgreSQL server instead of data/ (empty database,
+      # owned by this user); see README:
+      # DATABASE_URL: postgres://bambu@db.lan:5432/bambu?sslmode=require
+      # DATABASE_PASSWORD: ${DATABASE_PASSWORD}
     volumes:
       - ./data:/data
     # Container hardening

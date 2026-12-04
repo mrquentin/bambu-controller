@@ -91,7 +91,7 @@ export async function printerRoutes(app: FastifyInstance) {
     if (request.body.skipTest !== true) {
       const test = await testConnection(input);
       if (!test.ok) {
-        audit(request, {
+        await audit(request, {
           action: 'printer.add',
           outcome: 'failure',
           detail: { serial: input.serial, ip: input.ip, reason: test.error },
@@ -99,8 +99,8 @@ export async function printerRoutes(app: FastifyInstance) {
         return reply.code(422).send({ error: test.error });
       }
     }
-    const row = manager.create(input);
-    audit(request, {
+    const row = await manager.create(input);
+    await audit(request, {
       action: 'printer.add',
       detail: { id: row.id, name: row.name, serial: row.serial, ip: row.ip, tlsVerify: Boolean(row.tls_verify) },
     });
@@ -123,8 +123,8 @@ export async function printerRoutes(app: FastifyInstance) {
       const hostProblem = await checkPrinterHost(input.ip);
       if (hostProblem) return reply.code(400).send({ error: hostProblem });
       const before = p.connection.row;
-      manager.update(p, input);
-      audit(request, {
+      await manager.update(p, input);
+      await audit(request, {
         action: 'printer.update',
         detail: {
           id: before.id,
@@ -143,8 +143,8 @@ export async function printerRoutes(app: FastifyInstance) {
     { config: admin, schema: { params: idParams } },
     withPrinter(async (p, request) => {
       const { id, name, serial } = p.connection.row;
-      manager.remove(p);
-      audit(request, { action: 'printer.delete', detail: { id, name, serial } });
+      await manager.remove(p);
+      await audit(request, { action: 'printer.delete', detail: { id, name, serial } });
       return { ok: true };
     }),
   );

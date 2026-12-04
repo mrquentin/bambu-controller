@@ -5,7 +5,7 @@ import { ACCOUNT, EMAIL_PATTERN } from '../shared/forms.ts';
 import { audit } from './audit.ts';
 import { findUser, loginTaken, setRole } from './auth.ts';
 import { config, type ProxyAuthConfig } from './config.ts';
-import { db } from './db.ts';
+import { db, isUniqueViolation } from './db.ts';
 
 /**
  * Reverse-proxy forward-auth (Authelia, Authentik, oauth2-proxy…): the proxy
@@ -81,12 +81,12 @@ export function roleFromGroups(groups: string[], roleGroups: Record<Role, string
 /** Authelia sends "a,b", Authentik "a|b". */
 const splitGroups = (value: string | null) => (value ?? '').split(/[,|]/).map((g) => g.trim()).filter(Boolean);
 
-function auditOnce(request: FastifyRequest, key: string, entry: Parameters<typeof audit>[1]) {
+async function auditOnce(request: FastifyRequest, key: string, entry: Parameters<typeof audit>[1]) {
   const now = Date.now();
   if ((lastAudited.get(key) ?? 0) > now - AUDIT_EVERY_MS) return;
   if (lastAudited.size > 10_000) lastAudited.clear();
   lastAudited.set(key, now);
-  audit(request, entry);
+  await audit(request, entry);
 }
 
 /** Forget throttled audit entries (tests). */
@@ -95,25 +95,28 @@ export function resetProxyAuditThrottle() {
 }
 
 /** The proxy's email header when it can be the new account's address, else null (the account gets none). */
-function usableEmail(value: string | null | undefined): string | null {
-  const usable = !!value && value.length <= ACCOUNT.email.maxLength && EMAIL_PATTERN.test(value) && !loginTaken(value);
+async function usableEmail(value: string | null | undefined): Promise<string | null> {
+  const usable = !!value && value.length <= ACCOUNT.email.maxLength && EMAIL_PATTERN.test(value) && !(await loginTaken(value));
   return usable ? value : null;
 }
 
-function createAccount(request: FastifyRequest, s: ProxyAuthConfig, username: string, role: Role): SessionUser | null {
+async function createAccount(request: FastifyRequest, s: ProxyAuthConfig, username: string, role: Role): Promise<SessionUser | null> {
   const { minLength, maxLength } = ACCOUNT.username;
-  if (!/^[\w.@-]+$/.test(username) || username.length < minLength || username.length > maxLength || loginTaken(username)) {
-    auditOnce(request, `refused|${username}`, {
+  const valid = /^[\w.@-]+$/.test(username) && username.length >= minLength && username.length <= maxLength;
+  const taken = valid && (await loginTaken(username));
+  if (!valid || taken) {
+    await auditOnce(request, `refused|${username}`, {
       action: 'auth.proxy_login',
       outcome: 'blocked',
       username,
-      detail: { reason: loginTaken(username) ? 'name is another account’s email' : 'invalid username' },
+      detail: { reason: taken ? 'name is another account’s email' : 'invalid username' },
     });
     return null;
   }
-  const email = usableEmail(headerValue(request, s.emailHeader));
+  const email = await usableEmail(headerValue(request, s.emailHeader));
   try {
-    db.prepare('INSERT INTO users (username, password_hash, role, email, created_at) VALUES (?, ?, ?, ?, ?)').run(
+    await db.run(
+      'INSERT INTO users (username, password_hash, role, email, created_at) VALUES (?, ?, ?, ?, ?)',
       username,
       NO_PASSWORD,
       role,
@@ -122,11 +125,11 @@ function createAccount(request: FastifyRequest, s: ProxyAuthConfig, username: st
     );
   } catch (err) {
     // A concurrent request created it first.
-    if (!/UNIQUE/.test((err as Error).message)) throw err;
+    if (!isUniqueViolation(err)) throw err;
   }
-  const row = findUser(username);
+  const row = await findUser(username);
   if (!row) return null;
-  audit(request, { action: 'auth.proxy_create', username: row.username, detail: { role: row.role, email: row.email } });
+  await audit(request, { action: 'auth.proxy_create', username: row.username, detail: { role: row.role, email: row.email } });
   return { id: row.id, username: row.username, role: row.role, email: row.email };
 }
 
@@ -135,7 +138,7 @@ function createAccount(request: FastifyRequest, s: ProxyAuthConfig, username: st
  * proxy and names an account (or one may be created). Returns false to fall
  * back to the session cookie.
  */
-export function authenticateByProxy(request: FastifyRequest): boolean {
+export async function authenticateByProxy(request: FastifyRequest): Promise<boolean> {
   const s = settings()?.config;
   if (!s) return false;
   const name = headerValue(request, s.header);
@@ -143,7 +146,7 @@ export function authenticateByProxy(request: FastifyRequest): boolean {
   const peer = socketAddress(request);
   if (!isTrustedProxy(peer)) {
     // Audited (and so logged) once per address and window: a client can repeat it at will.
-    auditOnce(request, `untrusted|${peer}`, {
+    await auditOnce(request, `untrusted|${peer}`, {
       action: 'auth.proxy_login',
       outcome: 'blocked',
       username: name.slice(0, 64),
@@ -156,7 +159,7 @@ export function authenticateByProxy(request: FastifyRequest): boolean {
   if (s.groupsHeader) {
     role = roleFromGroups(splitGroups(headerValue(request, s.groupsHeader)), s.roleGroups);
     if (!role) {
-      auditOnce(request, `nogroup|${name}`, {
+      await auditOnce(request, `nogroup|${name}`, {
         action: 'auth.proxy_login',
         outcome: 'blocked',
         username: name.slice(0, 64),
@@ -166,14 +169,14 @@ export function authenticateByProxy(request: FastifyRequest): boolean {
     }
   }
 
-  const row = name.length <= ACCOUNT.email.maxLength ? findUser(name) : undefined;
+  const row = name.length <= ACCOUNT.email.maxLength ? await findUser(name) : undefined;
   let user: SessionUser | null;
   if (row) {
     user = { id: row.id, username: row.username, role: row.role, email: row.email };
   } else if (s.autoCreate) {
-    user = createAccount(request, s, name, role ?? s.defaultRole);
+    user = await createAccount(request, s, name, role ?? s.defaultRole);
   } else {
-    auditOnce(request, `unknown|${name}`, {
+    await auditOnce(request, `unknown|${name}`, {
       action: 'auth.proxy_login',
       outcome: 'failure',
       username: name.slice(0, 64),
@@ -184,13 +187,13 @@ export function authenticateByProxy(request: FastifyRequest): boolean {
   if (!user) return false;
 
   // With groups, the proxy decides the role (the last admin is never demoted).
-  if (role && role !== user.role && setRole(user.id, role)) {
-    audit(request, { action: 'user.role_change', username: user.username, detail: { target: user.username, from: user.role, to: role, source: 'proxy groups' } });
+  if (role && role !== user.role && (await setRole(user.id, role))) {
+    await audit(request, { action: 'user.role_change', username: user.username, detail: { target: user.username, from: user.role, to: role, source: 'proxy groups' } });
     user = { ...user, role };
   }
 
   request.user = user;
   request.proxyAuth = true;
-  auditOnce(request, `ok|${user.id}|${peer}`, { action: 'auth.proxy_login', detail: { via: s.header } });
+  await auditOnce(request, `ok|${user.id}|${peer}`, { action: 'auth.proxy_login', detail: { via: s.header } });
   return true;
 }

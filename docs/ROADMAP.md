@@ -46,6 +46,10 @@ Legend: ☐ todo · ◐ in progress · ☑ done
   backups; signed webhooks (same branch).
 - ☑ **Prometheus `/metrics`**: temperatures, progress, job counts, connection state; scraped with
   an API token (same branch).
+- ☑ **Bring your own database**: PostgreSQL (`DATABASE_URL`) instead of the SQLite file, behind
+  one async storage interface (`server/database/`) with both dialects' migrations, and
+  `copy-database.ts` to move an install either way; the test suite runs on both
+  (`npm run test:postgres`, PGlite) (branch `feat/external-database`).
 
 ## 3. Printing workflow
 

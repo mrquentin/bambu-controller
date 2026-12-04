@@ -50,7 +50,8 @@ import {
   verifyPassword,
 } from '../auth.ts';
 import { config } from '../config.ts';
-import { db } from '../db.ts';
+import type { Queryable } from '../database/types.ts';
+import { db, isUniqueViolation } from '../db.ts';
 import { HttpError } from '../http-error.ts';
 import { log } from '../log.ts';
 import { invitationEmail, mailEnabled, mailer, passwordResetEmail, sendInBackground, testEmail, type MailMessage } from '../mail.ts';
@@ -293,33 +294,33 @@ function validEmail(value: string | null | undefined): string | null {
 }
 
 /** A new username or address must not be any other account's username or address (both sign in). */
-function assertLoginFree(value: string | null, kind: 'username' | 'email', exceptUserId: number | null = null) {
+async function assertLoginFree(value: string | null, kind: 'username' | 'email', exceptUserId: number | null = null, q: Queryable = db) {
   // No value (no email given) is never taken: NULL matches nothing in SQL.
-  if (loginTaken(value, exceptUserId)) {
+  if (await loginTaken(value, exceptUserId, q)) {
     throw new HttpError(409, kind === 'username' ? 'That username already exists' : 'Another account already uses this email');
   }
 }
 
 /** Send now and report failures to the caller (admin actions, where the admin can retry). */
-async function sendOrFail(message: MailMessage, onFailure: () => void) {
+async function sendOrFail(message: MailMessage, onFailure: () => Promise<unknown>) {
   try {
     await mailer.send(message);
   } catch (err) {
-    onFailure();
+    await onFailure();
     log.error({ err }, 'email not sent');
     throw new HttpError(502, `The email could not be sent: ${(err as Error).message}`.slice(0, 300));
   }
 }
 
-/** Run `fn` in a write transaction (synchronous: node:sqlite). */
-function transaction<T>(fn: () => T): T {
-  db.exec('BEGIN IMMEDIATE');
+/**
+ * Run `fn` in a transaction. A unique violation (an account created at the
+ * same moment, which PostgreSQL only notices on INSERT) is a 409.
+ */
+async function transaction<T>(fn: (tx: Queryable) => Promise<T>): Promise<T> {
   try {
-    const result = fn();
-    db.exec('COMMIT');
-    return result;
+    return await db.transaction(fn);
   } catch (err) {
-    if (db.isTransaction) db.exec('ROLLBACK');
+    if (isUniqueViolation(err)) throw new HttpError(409, 'That username or email was just taken');
     throw err;
   }
 }
@@ -327,7 +328,7 @@ function transaction<T>(fn: () => T): T {
 /** Signing in and out: open to anonymous callers. */
 export async function authRoutes(app: FastifyInstance) {
   app.get('/api/auth/state', async (request): Promise<AuthState> => ({
-    setupRequired: userCount() === 0,
+    setupRequired: await userCount() === 0,
     user: request.user,
     mail: mailEnabled(),
     proxy: request.proxyAuth,
@@ -335,24 +336,24 @@ export async function authRoutes(app: FastifyInstance) {
   }));
 
   app.post<{ Body: Credentials }>('/api/auth/setup', { config: credentialLimit, schema: { body: newCredentialsBody } }, async (request, reply) => {
-    if (userCount() > 0) return reply.code(409).send({ error: 'Setup already completed' });
+    if (await userCount() > 0) return reply.code(409).send({ error: 'Setup already completed' });
     const creds = validCredentials(request.body);
     const userId = await createFirstUser(creds.username, creds.password);
     if (userId === null) return reply.code(409).send({ error: 'Setup already completed' });
-    setSessionCookie(reply, createSession(userId, request, 'setup'));
-    audit(request, { action: 'auth.setup', username: creds.username });
+    setSessionCookie(reply, await createSession(userId, request, 'setup'));
+    await audit(request, { action: 'auth.setup', username: creds.username });
     return { ok: true };
   });
 
   app.post<{ Body: Credentials }>('/api/auth/login', { config: credentialLimit, schema: { body: loginBody } }, async (request, reply): Promise<LoginResult | void> => {
     const login = request.body.username.trim();
     const password = request.body.password;
-    const user = findUserByLogin(login);
+    const user = await findUserByLogin(login);
     // Throttle per account, however it is named (username or email).
     const username = user?.username ?? login;
     const blocked = loginBlockedFor(request.ip, username);
     if (blocked > 0) {
-      audit(request, { action: 'auth.login', outcome: 'blocked', username });
+      await audit(request, { action: 'auth.login', outcome: 'blocked', username });
       return reply
         .code(429)
         .send({ error: `Too many failed attempts. Try again in ${Math.ceil(blocked / 60_000)} min.` });
@@ -360,18 +361,18 @@ export async function authRoutes(app: FastifyInstance) {
     const ok = await verifyPassword(password, user?.password_hash ?? (await dummyPasswordHash()));
     if (!user || !ok) {
       const locked = recordLoginFailure(request.ip, username);
-      audit(request, { action: 'auth.login', outcome: 'failure', username, detail: locked ? { lockout: true } : undefined });
+      await audit(request, { action: 'auth.login', outcome: 'failure', username, detail: locked ? { lockout: true } : undefined });
       return reply.code(401).send({ error: 'Invalid username or password' });
     }
-    if (hasSecondFactor(user.id)) {
+    if (await hasSecondFactor(user.id)) {
       // The password was right; the session waits for the second factor.
-      const { token, expiresAt } = createLoginChallenge(user.id);
-      audit(request, { action: 'auth.login_password', username: user.username, detail: { next: '2fa' } });
-      return { twoFactor: true, challenge: token, expiresAt, methods: secondFactorMethods(user.id) };
+      const { token, expiresAt } = await createLoginChallenge(user.id);
+      await audit(request, { action: 'auth.login_password', username: user.username, detail: { next: '2fa' } });
+      return { twoFactor: true, challenge: token, expiresAt, methods: await secondFactorMethods(user.id) };
     }
     clearLoginFailures(request.ip, username);
-    setSessionCookie(reply, createSession(user.id, request));
-    audit(request, { action: 'auth.login', username: user.username });
+    setSessionCookie(reply, await createSession(user.id, request));
+    await audit(request, { action: 'auth.login', username: user.username });
     return { ok: true };
   });
 
@@ -384,23 +385,23 @@ export async function authRoutes(app: FastifyInstance) {
     '/api/auth/login/2fa',
     { config: credentialLimit, schema: { body: secondFactorBody } },
     async (request, reply): Promise<LoginResult | void> => {
-      const challenge = findLoginChallenge(request.body.challenge);
+      const challenge = await findLoginChallenge(request.body.challenge);
       if (request.body.code === undefined && !request.body.passkey) return reply.code(400).send({ error: CODE_INVALID });
-      const user = challenge ? getUser(challenge.userId) : undefined;
+      const user = challenge ? await getUser(challenge.userId) : undefined;
       if (!challenge || !user) {
-        audit(request, { action: 'auth.login_2fa', outcome: 'failure', username: null, detail: { reason: 'expired or unknown challenge' } });
+        await audit(request, { action: 'auth.login_2fa', outcome: 'failure', username: null, detail: { reason: 'expired or unknown challenge' } });
         return reply.code(401).send({ error: CHALLENGE_EXPIRED });
       }
       const blocked = loginBlockedFor(request.ip, user.username);
       if (blocked > 0) {
-        audit(request, { action: 'auth.login_2fa', outcome: 'blocked', username: user.username });
+        await audit(request, { action: 'auth.login_2fa', outcome: 'blocked', username: user.username });
         return reply.code(429).send({ error: `Too many failed attempts. Try again in ${Math.ceil(blocked / 60_000)} min.` });
       }
-      const check = checkSecondFactor(user.id, request.body, 'second-factor', challenge.tokenHash);
+      const check = await checkSecondFactor(user.id, request.body, 'second-factor', challenge.tokenHash);
       if (!check.ok) {
         const locked = recordLoginFailure(request.ip, user.username);
-        const attemptsLeft = recordChallengeFailure(challenge.tokenHash);
-        audit(request, {
+        const attemptsLeft = await recordChallengeFailure(challenge.tokenHash);
+        await audit(request, {
           action: 'auth.login_2fa',
           outcome: 'failure',
           username: user.username,
@@ -410,20 +411,20 @@ export async function authRoutes(app: FastifyInstance) {
         return reply.code(400).send({ error: check.reason === 'passkey' ? 'The passkey could not be verified' : CODE_INVALID });
       }
       const { method } = check;
-      if (!consumeLoginChallenge(challenge.tokenHash)) return reply.code(401).send({ error: CHALLENGE_EXPIRED });
+      if (!await consumeLoginChallenge(challenge.tokenHash)) return reply.code(401).send({ error: CHALLENGE_EXPIRED });
       clearLoginFailures(request.ip, user.username);
-      setSessionCookie(reply, createSession(user.id, request, '2fa'));
+      setSessionCookie(reply, await createSession(user.id, request, '2fa'));
       const detail: Record<string, unknown> = { method };
-      if (method === 'recovery') detail.recoveryCodesLeft = twoFactorStatus(user.id).recoveryCodesLeft;
-      audit(request, { action: 'auth.login', username: user.username, detail });
+      if (method === 'recovery') detail.recoveryCodesLeft = (await twoFactorStatus(user.id)).recoveryCodesLeft;
+      await audit(request, { action: 'auth.login', username: user.username, detail });
       return { ok: true };
     },
   );
 
   app.post('/api/auth/logout', async (request, reply) => {
     const token = request.cookies[SESSION_COOKIE];
-    if (token) deleteSession(token);
-    if (request.user) audit(request, { action: 'auth.logout' });
+    if (token) await deleteSession(token);
+    if (request.user) await audit(request, { action: 'auth.logout' });
     reply.clearCookie(SESSION_COOKIE, { path: '/' });
     return { ok: true };
   });
@@ -439,13 +440,13 @@ export async function authRoutes(app: FastifyInstance) {
     async (request, reply) => {
       if (!mailEnabled()) return reply.code(400).send({ error: MAIL_OFF });
       const login = request.body.login.trim();
-      const user = findUserByLogin(login); // an empty login matches no account
+      const user = await findUserByLogin(login); // an empty login matches no account
       if (!user?.email) {
-        audit(request, { action: 'auth.forgot', outcome: 'failure', username: login, detail: { reason: user ? 'no email' : 'unknown' } });
-      } else if (recentSelfServiceReset(user.id, SELF_RESET_COOLDOWN_MS)) {
-        audit(request, { action: 'auth.forgot', outcome: 'blocked', username: user.username, detail: { reason: 'cooldown' } });
+        await audit(request, { action: 'auth.forgot', outcome: 'failure', username: login, detail: { reason: user ? 'no email' : 'unknown' } });
+      } else if (await recentSelfServiceReset(user.id, SELF_RESET_COOLDOWN_MS)) {
+        await audit(request, { action: 'auth.forgot', outcome: 'blocked', username: user.username, detail: { reason: 'cooldown' } });
       } else {
-        const created = createAccountLink({ kind: 'reset', userId: user.id }, null, ACCOUNT_LINK.resetHours * 3_600_000);
+        const created = await createAccountLink({ kind: 'reset', userId: user.id }, null, ACCOUNT_LINK.resetHours * 3_600_000);
         sendInBackground(
           passwordResetEmail({
             to: user.email,
@@ -456,7 +457,7 @@ export async function authRoutes(app: FastifyInstance) {
           }),
           'password reset (self-service)',
         );
-        audit(request, { action: 'auth.forgot', username: user.username, detail: { link: created.link.id } });
+        await audit(request, { action: 'auth.forgot', username: user.username, detail: { link: created.link.id } });
       }
       return { ok: true };
     },
@@ -467,7 +468,7 @@ export async function authRoutes(app: FastifyInstance) {
     '/api/auth/link',
     { config: credentialLimit, schema: { body: linkTokenBody } },
     async (request, reply): Promise<AccountLinkPreview | void> => {
-      const link = findAccountLink(request.body.token);
+      const link = await findAccountLink(request.body.token);
       if (!link) return reply.code(404).send({ error: LINK_INVALID });
       return { kind: link.kind, role: link.role, username: link.username, email: link.email, expiresAt: link.expiresAt };
     },
@@ -477,9 +478,9 @@ export async function authRoutes(app: FastifyInstance) {
     '/api/auth/link/accept',
     { config: credentialLimit, schema: { body: linkAcceptBody } },
     async (request, reply) => {
-      const link = findAccountLink(request.body.token);
+      const link = await findAccountLink(request.body.token);
       if (!link) {
-        audit(request, { action: 'auth.link_accept', outcome: 'failure', username: null });
+        await audit(request, { action: 'auth.link_accept', outcome: 'failure', username: null });
         return reply.code(404).send({ error: LINK_INVALID });
       }
 
@@ -487,22 +488,27 @@ export async function authRoutes(app: FastifyInstance) {
         const creds = validCredentials({ username: request.body.username ?? '', password: request.body.password });
         // An emailed invitation fixes the address (it reached that mailbox).
         const email = link.email ?? validEmail(request.body.email);
-        assertLoginFree(creds.username, 'username');
-        assertLoginFree(email, 'email');
+        await assertLoginFree(creds.username, 'username');
+        await assertLoginFree(email, 'email');
         const hash = await hashPassword(creds.password);
         // Using up the link and creating the account succeed or fail together.
-        const userId = transaction(() => {
-          if (!consumeAccountLink(link.tokenHash)) return null;
-          assertLoginFree(creds.username, 'username');
-          assertLoginFree(email, 'email');
-          const result = db
-            .prepare('INSERT INTO users (username, password_hash, role, email, created_at) VALUES (?, ?, ?, ?, ?)')
-            .run(creds.username, hash, link.role!, email, Date.now());
-          return Number(result.lastInsertRowid);
+        const userId = await transaction(async (tx) => {
+          if (!(await consumeAccountLink(link.tokenHash, tx))) return null;
+          await assertLoginFree(creds.username, 'username', null, tx);
+          await assertLoginFree(email, 'email', null, tx);
+          const created = await tx.get<{ id: number }>(
+            'INSERT INTO users (username, password_hash, role, email, created_at) VALUES (?, ?, ?, ?, ?) RETURNING id',
+            creds.username,
+            hash,
+            link.role!,
+            email,
+            Date.now(),
+          );
+          return created!.id;
         });
         if (userId === null) return reply.code(404).send({ error: LINK_INVALID });
-        setSessionCookie(reply, createSession(userId, request, 'link'));
-        audit(request, {
+        setSessionCookie(reply, await createSession(userId, request, 'link'));
+        await audit(request, {
           action: 'user.invite_accept',
           username: creds.username,
           detail: { role: link.role, invitedBy: link.createdBy, link: link.id },
@@ -510,25 +516,25 @@ export async function authRoutes(app: FastifyInstance) {
         return { ok: true };
       }
 
-      const user = getUser(link.userId!)!;
+      const user = (await getUser(link.userId!))!;
       const problem = passwordProblem(request.body.password, user.username);
       if (problem) return reply.code(400).send({ error: problem });
       const hash = await hashPassword(request.body.password);
-      const applied = transaction(() => {
-        if (!consumeAccountLink(link.tokenHash)) return false;
-        db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hash, user.id);
-        db.prepare('DELETE FROM sessions WHERE user_id = ?').run(user.id);
+      const applied = await transaction(async (tx) => {
+        if (!(await consumeAccountLink(link.tokenHash, tx))) return false;
+        await tx.run('UPDATE users SET password_hash = ? WHERE id = ?', hash, user.id);
+        await tx.run('DELETE FROM sessions WHERE user_id = ?', user.id);
         return true;
       });
       if (!applied) return reply.code(404).send({ error: LINK_INVALID });
       clearLoginFailures(request.ip, user.username);
       // A password reset doesn't get past a second factor: it is asked at the next sign-in.
-      if (hasSecondFactor(user.id)) {
-        audit(request, { action: 'auth.password_reset', username: user.username, detail: { resetBy: link.createdBy, next: '2fa' } });
+      if (await hasSecondFactor(user.id)) {
+        await audit(request, { action: 'auth.password_reset', username: user.username, detail: { resetBy: link.createdBy, next: '2fa' } });
         return { ok: true, signIn: true };
       }
-      setSessionCookie(reply, createSession(user.id, request, 'link'));
-      audit(request, { action: 'auth.password_reset', username: user.username, detail: { resetBy: link.createdBy } });
+      setSessionCookie(reply, await createSession(user.id, request, 'link'));
+      await audit(request, { action: 'auth.password_reset', username: user.username, detail: { resetBy: link.createdBy } });
       return { ok: true };
     },
   );
@@ -547,19 +553,19 @@ export async function accountRoutes(app: FastifyInstance) {
     '/api/auth/password',
     { config: { ...credentialLimit, ...ownAccount }, schema: { body: passwordChangeBody } },
     async (request, reply) => {
-      const user = getUser(request.user!.id)!;
+      const user = (await getUser(request.user!.id))!;
       const { current, next } = request.body;
       if (!(await verifyPassword(current, user.password_hash))) {
-        audit(request, { action: 'auth.password_change', outcome: 'failure' });
+        await audit(request, { action: 'auth.password_change', outcome: 'failure' });
         return reply.code(400).send({ error: 'Current password is incorrect' });
       }
       const problem = passwordProblem(next, user.username);
       if (problem) return reply.code(400).send({ error: problem });
       await setPassword(user.id, next);
       const token = request.cookies[SESSION_COOKIE];
-      deleteUserSessions(user.id);
-      if (token) setSessionCookie(reply, createSession(user.id, request));
-      audit(request, { action: 'auth.password_change' });
+      await deleteUserSessions(user.id);
+      if (token) setSessionCookie(reply, await createSession(user.id, request));
+      await audit(request, { action: 'auth.password_change' });
       return { ok: true };
     },
   );
@@ -568,36 +574,36 @@ export async function accountRoutes(app: FastifyInstance) {
     '/api/auth/email',
     { config: { ...credentialLimit, ...ownAccount }, schema: { body: ownEmailBody } },
     async (request, reply) => {
-      const user = getUser(request.user!.id)!;
+      const user = (await getUser(request.user!.id))!;
       if (!(await verifyPassword(request.body.password, user.password_hash))) {
-        audit(request, { action: 'auth.email_change', outcome: 'failure' });
+        await audit(request, { action: 'auth.email_change', outcome: 'failure' });
         return reply.code(400).send({ error: 'Current password is incorrect' });
       }
       const email = validEmail(request.body.email);
-      assertLoginFree(email, 'email', user.id);
-      setEmail(user.id, email);
-      audit(request, { action: 'auth.email_change', detail: { from: user.email, to: email } });
+      await assertLoginFree(email, 'email', user.id);
+      await setEmail(user.id, email);
+      await audit(request, { action: 'auth.email_change', detail: { from: user.email, to: email } });
       return { ok: true };
     },
   );
 
   app.get('/api/auth/sessions', { config: ownAccount }, async (request) =>
-    listSessions(request.user!.id, request.cookies[SESSION_COOKIE]),
+    await listSessions(request.user!.id, request.cookies[SESSION_COOKIE]),
   );
 
   app.delete<{ Params: { id: string } }>(
     '/api/auth/sessions/:id',
     { config: ownAccount, schema: { params: sessionParams } },
     async (request, reply) => {
-      if (!revokeSession(request.user!.id, request.params.id)) return reply.code(404).send({ error: 'Session not found' });
-      audit(request, { action: 'auth.session_revoke' });
+      if (!await revokeSession(request.user!.id, request.params.id)) return reply.code(404).send({ error: 'Session not found' });
+      await audit(request, { action: 'auth.session_revoke' });
       return { ok: true };
     },
   );
 
   app.post('/api/auth/sessions/revoke-others', { config: ownAccount }, async (request) => {
-    deleteUserSessions(request.user!.id, request.cookies[SESSION_COOKIE]);
-    audit(request, { action: 'auth.session_revoke_others' });
+    await deleteUserSessions(request.user!.id, request.cookies[SESSION_COOKIE]);
+    await audit(request, { action: 'auth.session_revoke_others' });
     return { ok: true };
   });
 
@@ -616,31 +622,31 @@ export async function accountRoutes(app: FastifyInstance) {
     if (request.body.code === undefined && !request.body.passkey) return CODE_INVALID;
     const problem = await confirmIdentity(request, request.body.password);
     if (problem) {
-      audit(request, { action, outcome: 'failure', detail: { reason: 'password' } });
+      await audit(request, { action, outcome: 'failure', detail: { reason: 'password' } });
       return problem;
     }
-    const check = checkSecondFactor(userId, request.body, 'reauth');
+    const check = await checkSecondFactor(userId, request.body, 'reauth');
     if (check.ok) return null;
-    audit(request, { action, outcome: 'failure', detail: { reason: check.reason, ...(check.passkey ? { passkey: check.passkey } : {}) } });
+    await audit(request, { action, outcome: 'failure', detail: { reason: check.reason, ...(check.passkey ? { passkey: check.passkey } : {}) } });
     return check.message ?? CODE_INVALID;
   }
 
-  app.get('/api/auth/2fa', { config: { twoFactorSetup: true } }, async (request): Promise<TwoFactorStatus> => twoFactorStatus(request.user!.id));
+  app.get('/api/auth/2fa', { config: { twoFactorSetup: true } }, async (request): Promise<TwoFactorStatus> => await twoFactorStatus(request.user!.id));
 
   /** A new key for the authenticator app; 2FA turns on once a code from it is confirmed. */
   app.post<{ Body: { password?: string } }>(
     '/api/auth/2fa/setup',
     { config: { ...credentialLimit, ...ownAccount, twoFactorSetup: true }, schema: { body: passwordBody } },
     async (request, reply): Promise<TwoFactorSetup | void> => {
-      const user = getUser(request.user!.id)!;
-      if (twoFactorEnabled(user.id)) return reply.code(409).send({ error: 'Two-factor authentication is already on' });
+      const user = (await getUser(request.user!.id))!;
+      if (await twoFactorEnabled(user.id)) return reply.code(409).send({ error: 'Two-factor authentication is already on' });
       const problem = await confirmIdentity(request, request.body.password);
       if (problem) {
-        audit(request, { action: 'auth.2fa_setup', outcome: 'failure' });
+        await audit(request, { action: 'auth.2fa_setup', outcome: 'failure' });
         return reply.code(400).send({ error: problem });
       }
-      audit(request, { action: 'auth.2fa_setup' });
-      return startTotpSetup(user.id, user.username);
+      await audit(request, { action: 'auth.2fa_setup' });
+      return await startTotpSetup(user.id, user.username);
     },
   );
 
@@ -649,13 +655,13 @@ export async function accountRoutes(app: FastifyInstance) {
     { config: { ...credentialLimit, ...ownAccount, twoFactorSetup: true }, schema: { body: codeBody } },
     async (request, reply): Promise<RecoveryCodes | void> => {
       const userId = request.user!.id;
-      if (twoFactorEnabled(userId)) return reply.code(409).send({ error: 'Two-factor authentication is already on' });
-      const codes = confirmTotpSetup(userId, request.body.code.trim());
+      if (await twoFactorEnabled(userId)) return reply.code(409).send({ error: 'Two-factor authentication is already on' });
+      const codes = await confirmTotpSetup(userId, request.body.code.trim());
       if (!codes) {
-        audit(request, { action: 'auth.2fa_enable', outcome: 'failure' });
+        await audit(request, { action: 'auth.2fa_enable', outcome: 'failure' });
         return reply.code(400).send({ error: 'Invalid code: check the time on your phone, or scan the QR code again' });
       }
-      audit(request, { action: 'auth.2fa_enable' });
+      await audit(request, { action: 'auth.2fa_enable' });
       return { recoveryCodes: codes };
     },
   );
@@ -665,14 +671,14 @@ export async function accountRoutes(app: FastifyInstance) {
     { config: { ...credentialLimit, ...ownAccount }, schema: { body: passwordAndCodeBody } },
     async (request, reply) => {
       const { id, role } = request.user!;
-      if (!twoFactorEnabled(id)) return reply.code(409).send({ error: 'Two-factor authentication is off' });
-      if (twoFactorRequiredFor(role) && passkeyCount(id) === 0) {
+      if (!await twoFactorEnabled(id)) return reply.code(409).send({ error: 'Two-factor authentication is off' });
+      if (await twoFactorRequiredFor(role) && await passkeyCount(id) === 0) {
         return reply.code(409).send({ error: 'Two-factor authentication is required for your account: add a passkey before turning the app off' });
       }
       const problem = await checkPasswordAndCode(request, 'auth.2fa_disable');
       if (problem) return reply.code(400).send({ error: problem });
-      disableTwoFactor(request.user!.id);
-      audit(request, { action: 'auth.2fa_disable' });
+      await disableTwoFactor(request.user!.id);
+      await audit(request, { action: 'auth.2fa_disable' });
       return { ok: true };
     },
   );
@@ -681,17 +687,17 @@ export async function accountRoutes(app: FastifyInstance) {
     '/api/auth/2fa/recovery-codes',
     { config: { ...credentialLimit, ...ownAccount }, schema: { body: passwordAndCodeBody } },
     async (request, reply): Promise<RecoveryCodes | void> => {
-      if (!hasSecondFactor(request.user!.id)) return reply.code(409).send({ error: 'Two-factor authentication is off' });
+      if (!await hasSecondFactor(request.user!.id)) return reply.code(409).send({ error: 'Two-factor authentication is off' });
       const problem = await checkPasswordAndCode(request, 'auth.2fa_recovery_codes');
       if (problem) return reply.code(400).send({ error: problem });
-      audit(request, { action: 'auth.2fa_recovery_codes' });
-      return { recoveryCodes: regenerateRecoveryCodes(request.user!.id) };
+      await audit(request, { action: 'auth.2fa_recovery_codes' });
+      return { recoveryCodes: await regenerateRecoveryCodes(request.user!.id) };
     },
   );
 
   // ------------------------------------------------------------ administration
 
-  app.get('/api/users', { config: admin }, async () => listUsers());
+  app.get('/api/users', { config: admin }, async () => await listUsers());
 
   app.post<{ Body: Credentials & { role?: Role; email?: string | null } }>(
     '/api/users',
@@ -700,10 +706,10 @@ export async function accountRoutes(app: FastifyInstance) {
       const creds = validCredentials(request.body);
       const role = request.body.role ?? 'viewer';
       const email = validEmail(request.body.email);
-      assertLoginFree(creds.username, 'username');
-      assertLoginFree(email, 'email');
+      await assertLoginFree(creds.username, 'username');
+      await assertLoginFree(email, 'email');
       await createUser(creds.username, creds.password, role, email);
-      audit(request, { action: 'user.create', detail: { target: creds.username, role, email } });
+      await audit(request, { action: 'user.create', detail: { target: creds.username, role, email } });
       return { ok: true };
     },
   );
@@ -712,12 +718,12 @@ export async function accountRoutes(app: FastifyInstance) {
     '/api/users/:id/email',
     { config: userAdmin, schema: { params: idParams, body: adminEmailBody } },
     async (request, reply) => {
-      const target = getUser(Number(request.params.id));
+      const target = await getUser(Number(request.params.id));
       if (!target) return reply.code(404).send({ error: 'User not found' });
       const email = validEmail(request.body.email);
-      assertLoginFree(email, 'email', target.id);
-      setEmail(target.id, email);
-      audit(request, { action: 'user.email_change', detail: { target: target.username, from: target.email, to: email } });
+      await assertLoginFree(email, 'email', target.id);
+      await setEmail(target.id, email);
+      await audit(request, { action: 'user.email_change', detail: { target: target.username, from: target.email, to: email } });
       return { ok: true };
     },
   );
@@ -728,12 +734,12 @@ export async function accountRoutes(app: FastifyInstance) {
     async (request, reply) => {
       const id = Number(request.params.id);
       if (id === request.user!.id) return reply.code(400).send({ error: "You can't change your own role" });
-      const target = getUser(id);
+      const target = await getUser(id);
       if (!target) return reply.code(404).send({ error: 'User not found' });
       const { role } = request.body;
       if (role === target.role) return { ok: true };
-      if (!setRole(id, role)) return reply.code(409).send({ error: 'At least one administrator is required' });
-      audit(request, { action: 'user.role_change', detail: { target: target.username, from: target.role, to: role } });
+      if (!await setRole(id, role)) return reply.code(409).send({ error: 'At least one administrator is required' });
+      await audit(request, { action: 'user.role_change', detail: { target: target.username, from: target.role, to: role } });
       return { ok: true };
     },
   );
@@ -741,10 +747,10 @@ export async function accountRoutes(app: FastifyInstance) {
   app.delete<{ Params: IdParams }>('/api/users/:id', { config: userAdmin, schema: { params: idParams } }, async (request, reply) => {
     const id = Number(request.params.id);
     if (id === request.user!.id) return reply.code(400).send({ error: "You can't delete your own account" });
-    const target = getUser(id);
+    const target = await getUser(id);
     if (!target) return reply.code(404).send({ error: 'User not found' });
-    deleteUser(id);
-    audit(request, { action: 'user.delete', detail: { target: target.username } });
+    await deleteUser(id);
+    await audit(request, { action: 'user.delete', detail: { target: target.username } });
     return { ok: true };
   });
 
@@ -754,12 +760,12 @@ export async function accountRoutes(app: FastifyInstance) {
     async (request, reply): Promise<CreatedAccountLink | void> => {
       const id = Number(request.params.id);
       if (id === request.user!.id) return reply.code(400).send({ error: 'Change your own password in Settings instead' });
-      const target = getUser(id);
+      const target = await getUser(id);
       if (!target) return reply.code(404).send({ error: 'User not found' });
       const send = request.body?.send === true;
       if (send && !mailEnabled()) return reply.code(400).send({ error: MAIL_OFF });
       if (send && !target.email) return reply.code(400).send({ error: 'This account has no email address' });
-      const created = createAccountLink({ kind: 'reset', userId: id }, request.user!.id, ACCOUNT_LINK.resetHours * 3_600_000);
+      const created = await createAccountLink({ kind: 'reset', userId: id }, request.user!.id, ACCOUNT_LINK.resetHours * 3_600_000);
       if (send) {
         const message = passwordResetEmail({
           to: target.email!,
@@ -771,7 +777,7 @@ export async function accountRoutes(app: FastifyInstance) {
         await sendOrFail(message, () => revokeAccountLink(created.link.id));
         created.emailedTo = target.email;
       }
-      audit(request, { action: 'user.reset_link', detail: { target: target.username, link: created.link.id, emailed: send } });
+      await audit(request, { action: 'user.reset_link', detail: { target: target.username, link: created.link.id, emailed: send } });
       return created;
     },
   );
@@ -785,16 +791,16 @@ export async function accountRoutes(app: FastifyInstance) {
   app.delete<{ Params: IdParams }>('/api/users/:id/2fa', { config: userAdmin, schema: { params: idParams } }, async (request, reply) => {
     const id = Number(request.params.id);
     if (id === request.user!.id) return reply.code(400).send({ error: 'Turn off your own two-factor authentication in Settings instead' });
-    const target = getUser(id);
+    const target = await getUser(id);
     if (!target) return reply.code(404).send({ error: 'User not found' });
-    if (!hasSecondFactor(id)) return reply.code(409).send({ error: 'Two-factor authentication is off for this account' });
-    const removed = { totp: twoFactorEnabled(id), passkeys: passkeyCount(id) };
-    resetTwoFactor(id);
-    audit(request, { action: 'user.2fa_reset', detail: { target: target.username, ...removed } });
+    if (!await hasSecondFactor(id)) return reply.code(409).send({ error: 'Two-factor authentication is off for this account' });
+    const removed = { totp: await twoFactorEnabled(id), passkeys: await passkeyCount(id) };
+    await resetTwoFactor(id);
+    await audit(request, { action: 'user.2fa_reset', detail: { target: target.username, ...removed } });
     return { ok: true };
   });
 
-  app.get('/api/account-links', { config: admin }, async (): Promise<AccountLinkInfo[]> => listAccountLinks());
+  app.get('/api/account-links', { config: admin }, async (): Promise<AccountLinkInfo[]> => await listAccountLinks());
 
   app.post<{ Body: { role: Role; hours?: number; note?: string; email?: string; locale?: MailLocale } }>(
     '/api/account-links',
@@ -805,8 +811,8 @@ export async function accountRoutes(app: FastifyInstance) {
       const note = request.body.note?.trim() || null;
       const email = validEmail(request.body.email);
       if (email && !mailEnabled()) return reply.code(400).send({ error: MAIL_OFF });
-      assertLoginFree(email, 'email');
-      const created = createAccountLink({ kind: 'invite', role, note, email }, request.user!.id, hours * 3_600_000);
+      await assertLoginFree(email, 'email');
+      const created = await createAccountLink({ kind: 'invite', role, note, email }, request.user!.id, hours * 3_600_000);
       if (email) {
         const message = invitationEmail({
           to: email,
@@ -819,7 +825,7 @@ export async function accountRoutes(app: FastifyInstance) {
         await sendOrFail(message, () => revokeAccountLink(created.link.id));
         created.emailedTo = email;
       }
-      audit(request, { action: 'user.invite', detail: { role, hours, note, email, link: created.link.id } });
+      await audit(request, { action: 'user.invite', detail: { role, hours, note, email, link: created.link.id } });
       return created;
     },
   );
@@ -842,8 +848,8 @@ export async function accountRoutes(app: FastifyInstance) {
       if (!mailEnabled()) return reply.code(400).send({ error: MAIL_OFF });
       const to = request.user!.email;
       if (!to) return reply.code(400).send({ error: 'Add an email address to your account first (Settings → Profile)' });
-      await sendOrFail(testEmail({ to, locale: request.body?.locale ?? 'en' }), () => {});
-      audit(request, { action: 'mail.test', detail: { to } });
+      await sendOrFail(testEmail({ to, locale: request.body?.locale ?? 'en' }), async () => {});
+      await audit(request, { action: 'mail.test', detail: { to } });
       return { ok: true, to };
     },
   );
@@ -852,12 +858,12 @@ export async function accountRoutes(app: FastifyInstance) {
     '/api/account-links/:id',
     { config: userAdmin, schema: { params: linkParams } },
     async (request, reply) => {
-      const link = revokeAccountLink(request.params.id);
+      const link = await revokeAccountLink(request.params.id);
       if (!link) return reply.code(404).send({ error: 'Link not found' });
-      audit(request, { action: 'user.link_revoke', detail: { kind: link.kind, link: link.id, target: link.username } });
+      await audit(request, { action: 'user.link_revoke', detail: { kind: link.kind, link: link.id, target: link.username } });
       return { ok: true };
     },
   );
 
-  app.get('/api/audit', { config: admin }, async () => recentAudit());
+  app.get('/api/audit', { config: admin }, async () => await recentAudit());
 }

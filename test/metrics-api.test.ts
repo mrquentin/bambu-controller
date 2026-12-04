@@ -25,7 +25,7 @@ before(async () => {
   // No MQTT in tests: keep the connection from dialing the fake address.
   const start = PrinterConnection.prototype.start;
   PrinterConnection.prototype.start = () => {};
-  const row = manager.create({ name: 'Lab "X1C"', model: 'X1C', serial: '00M09A350100001', ip: '127.0.0.1', access_code: '12345678', camera: 'none', tls_verify: 0 });
+  const row = await manager.create({ name: 'Lab "X1C"', model: 'X1C', serial: '00M09A350100001', ip: '127.0.0.1', access_code: '12345678', camera: 'none', tls_verify: 0 });
   PrinterConnection.prototype.start = start;
   printer = manager.get(row.id)!;
   printer.connection.status = 'online';
@@ -47,16 +47,14 @@ before(async () => {
     lights_report: [{ node: 'chamber_light', mode: 'on' }],
     hms: [{ attr: 1, code: 2 }],
   };
-  const insert = db.prepare(
-    'INSERT INTO print_jobs (printer_id, printer_name, status, started_at, ended_at, updated_at, paused_ms) VALUES (?, ?, ?, ?, ?, ?, ?)',
-  );
-  insert.run(row.id, row.name, 'finished', 0, 3_600_000, 0, 600_000);
-  insert.run(row.id, row.name, 'finished', 0, 1_000_000, 0, 0);
-  insert.run(row.id, row.name, 'failed', 0, 500_000, 0, 0);
+  const insert = 'INSERT INTO print_jobs (printer_id, printer_name, status, started_at, ended_at, updated_at, paused_ms) VALUES (?, ?, ?, ?, ?, ?, ?)';
+  await db.run(insert, row.id, row.name, 'finished', 0, 3_600_000, 0, 600_000);
+  await db.run(insert, row.id, row.name, 'finished', 0, 1_000_000, 0, 0);
+  await db.run(insert, row.id, row.name, 'failed', 0, 500_000, 0, 0);
 });
 
 after(async () => {
-  manager.remove(printer);
+  await manager.remove(printer);
   await app.close();
 });
 

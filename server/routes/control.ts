@@ -128,7 +128,7 @@ export async function controlRoutes(app: FastifyInstance) {
     withPrinter<CommandRoute>(async (p, request, reply) => {
       const { payload, detail } = buildCommand(p, request.body);
       await p.connection.send(payload);
-      audit(request, {
+      await audit(request, {
         action: 'printer.command',
         detail: { printer: p.connection.row.id, command: request.body.action, ...detail },
       });

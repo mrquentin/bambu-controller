@@ -1,14 +1,17 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import type { PrinterInfo, Role } from '../shared/api.ts';
-import { config } from './config.ts';
+import { config, type DatabaseConfig } from './config.ts';
+import { PostgresDatabase } from './database/postgres.ts';
+import { SqliteDatabase } from './database/sqlite.ts';
+import type { Database } from './database/types.ts';
 import { log } from './log.ts';
 import { MigrationError, migrate } from './migrations.ts';
 
 // Owner-only permissions for the data directory and files (no-op on Windows).
 fs.mkdirSync(config.dataDir, { recursive: true, mode: 0o700 });
 assertWritable(config.dataDir);
+/** The SQLite file (unused with PostgreSQL). */
 export const dbPath = path.join(config.dataDir, 'bambu-controller.db');
 
 /**
@@ -34,19 +37,54 @@ function assertWritable(dir: string) {
   }
 }
 
-export const db = new DatabaseSync(dbPath);
-try {
-  fs.chmodSync(dbPath, 0o600);
-} catch {}
+/** How long to keep trying a PostgreSQL server that isn't up yet (containers starting together). */
+const CONNECT_RETRY_MS = 60_000;
 
-db.exec(`
-  PRAGMA journal_mode = WAL;
-  PRAGMA foreign_keys = ON;
-  PRAGMA secure_delete = ON;
-`);
+async function openPostgres(cfg: DatabaseConfig): Promise<Database> {
+  let ca: string | null = null;
+  try {
+    if (cfg.ssl?.caFile) ca = fs.readFileSync(cfg.ssl.caFile, 'utf8');
+  } catch (err) {
+    log.fatal(`DATABASE_CA_FILE: cannot read ${cfg.ssl!.caFile} (${(err as NodeJS.ErrnoException).code ?? 'read error'})`);
+    process.exit(1);
+  }
+  const pg = new PostgresDatabase(
+    { ...cfg, ssl: cfg.ssl && { ...cfg.ssl, ca } },
+    (err) => log.warn({ err: err.message }, 'PostgreSQL connection lost; reconnecting on the next query'),
+  );
+  const deadline = Date.now() + CONNECT_RETRY_MS;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await pg.get('SELECT 1');
+      return pg;
+    } catch (err) {
+      const message = (err as Error).message;
+      // Wrong password, unknown user or database: waiting won't fix those.
+      const permanent = ['28P01', '28000', '3D000'].includes((err as { code?: string }).code ?? '');
+      if (permanent || Date.now() > deadline) {
+        log.fatal(`Cannot connect to PostgreSQL at ${pg.description}: ${message}`);
+        process.exit(1);
+      }
+      log.warn(`PostgreSQL at ${pg.description} not reachable yet (${message}); retrying (attempt ${attempt})`);
+      await new Promise((resolve) => setTimeout(resolve, Math.min(1000 * attempt, 5000)));
+    }
+  }
+}
+
+async function open(): Promise<Database> {
+  if (config.database) return openPostgres(config.database);
+  const sqlite = new SqliteDatabase(dbPath);
+  try {
+    fs.chmodSync(dbPath, 0o600);
+  } catch {}
+  return sqlite;
+}
+
+/** The app's database: SQLite in DATA_DIR, or PostgreSQL when DATABASE_URL is set (see database/types.ts). */
+export const db: Database = await open();
 
 try {
-  migrate(db, { dbPath, log: (message) => log.info(message) });
+  await migrate(db, { dbPath: db.dialect === 'sqlite' ? dbPath : undefined, log: (message) => log.info(message) });
 } catch (err) {
   if (!(err instanceof MigrationError)) throw err;
   log.fatal(err.message);
@@ -66,3 +104,4 @@ export interface UserRow {
   email: string | null;
   created_at: number;
 }
+export { isUniqueViolation } from './database/types.ts';

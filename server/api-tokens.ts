@@ -55,70 +55,74 @@ const info = (t: ApiTokenRow): ApiTokenInfo => ({
 /** The less privileged of two roles. */
 export const lesserRole = (a: Role, b: Role): Role => ROLES[Math.min(ROLES.indexOf(a), ROLES.indexOf(b))]!;
 
-export function countApiTokens(userId: number): number {
-  return (db.prepare('SELECT COUNT(*) AS c FROM api_tokens WHERE user_id = ?').get(userId) as { c: number }).c;
+export async function countApiTokens(userId: number): Promise<number> {
+  return (await db.get<{ c: number }>('SELECT COUNT(*) AS c FROM api_tokens WHERE user_id = ?', userId))!.c;
 }
 
 /** The token is returned once; only its hash is stored. */
-export function createApiToken(userId: number, name: string, role: Role, expiresAt: number | null): CreatedApiToken {
+export async function createApiToken(userId: number, name: string, role: Role, expiresAt: number | null): Promise<CreatedApiToken> {
   const token = BEARER_PREFIX + crypto.randomBytes(32).toString('base64url');
-  const result = db
-    .prepare('INSERT INTO api_tokens (user_id, name, token_hash, hint, role, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-    .run(userId, name, sha256(token), token.slice(0, HINT_LENGTH), role, Date.now(), expiresAt);
-  const row = db.prepare(`${SELECT} WHERE t.id = ?`).get(Number(result.lastInsertRowid)) as unknown as ApiTokenRow;
+  const created = await db.get<{ id: number }>(
+    'INSERT INTO api_tokens (user_id, name, token_hash, hint, role, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id',
+    userId,
+    name,
+    sha256(token),
+    token.slice(0, HINT_LENGTH),
+    role,
+    Date.now(),
+    expiresAt,
+  );
+  const row = (await db.get<ApiTokenRow>(`${SELECT} WHERE t.id = ?`, created!.id))!;
   return { token, info: info(row) };
 }
 
 /** One account's tokens, or every token (userId null), newest first. */
-export function listApiTokens(userId: number | null): ApiTokenInfo[] {
+export async function listApiTokens(userId: number | null): Promise<ApiTokenInfo[]> {
   const rows =
     userId === null
-      ? db.prepare(`${SELECT} ORDER BY t.created_at DESC, t.id DESC`).all()
-      : db.prepare(`${SELECT} WHERE t.user_id = ? ORDER BY t.created_at DESC, t.id DESC`).all(userId);
-  return (rows as unknown as ApiTokenRow[]).map(info);
+      ? await db.all<ApiTokenRow>(`${SELECT} ORDER BY t.created_at DESC, t.id DESC`)
+      : await db.all<ApiTokenRow>(`${SELECT} WHERE t.user_id = ? ORDER BY t.created_at DESC, t.id DESC`, userId);
+  return rows.map(info);
 }
 
-export function getApiToken(id: number): { info: ApiTokenInfo; userId: number } | null {
-  const row = db.prepare(`${SELECT} WHERE t.id = ?`).get(id) as ApiTokenRow | undefined;
+export async function getApiToken(id: number): Promise<{ info: ApiTokenInfo; userId: number } | null> {
+  const row = await db.get<ApiTokenRow>(`${SELECT} WHERE t.id = ?`, id);
   return row ? { info: info(row), userId: row.user_id } : null;
 }
 
-export function deleteApiToken(id: number): boolean {
-  return Number(db.prepare('DELETE FROM api_tokens WHERE id = ?').run(id).changes) > 0;
+export async function deleteApiToken(id: number): Promise<boolean> {
+  return (await db.run('DELETE FROM api_tokens WHERE id = ?', id)) > 0;
 }
 
 /**
  * The user a bearer token acts as, with the lesser of the token's and the
  * owner's role; null for an unknown or expired token.
  */
-export function userFromApiToken(token: string, ip: string): { user: SessionUser; token: RequestApiToken } | null {
+export async function userFromApiToken(token: string, ip: string): Promise<{ user: SessionUser; token: RequestApiToken } | null> {
   if (!token.startsWith(BEARER_PREFIX) || token.length > 100) return null;
-  const row = db
-    .prepare(
-      `SELECT t.id, t.name, t.role AS token_role, t.expires_at, t.last_used_at, t.last_used_ip,
-              u.id AS user_id, u.username, u.role, u.email
-       FROM api_tokens t JOIN users u ON u.id = t.user_id WHERE t.token_hash = ?`,
-    )
-    .get(sha256(token)) as
-    | {
-        id: number;
-        name: string;
-        token_role: Role;
-        expires_at: number | null;
-        last_used_at: number | null;
-        last_used_ip: string | null;
-        user_id: number;
-        username: string;
-        role: Role;
-        email: string | null;
-      }
-    | undefined;
+  const row = await db.get<{
+    id: number;
+    name: string;
+    token_role: Role;
+    expires_at: number | null;
+    last_used_at: number | null;
+    last_used_ip: string | null;
+    user_id: number;
+    username: string;
+    role: Role;
+    email: string | null;
+  }>(
+    `SELECT t.id, t.name, t.role AS token_role, t.expires_at, t.last_used_at, t.last_used_ip,
+            u.id AS user_id, u.username, u.role, u.email
+     FROM api_tokens t JOIN users u ON u.id = t.user_id WHERE t.token_hash = ?`,
+    sha256(token),
+  );
   if (!row) return null;
   const now = Date.now();
   if (row.expires_at !== null && row.expires_at <= now) return null;
   // At most one write a minute per token (scripts may poll every few seconds).
   if (row.last_used_at === null || now - row.last_used_at > 60_000 || row.last_used_ip !== ip) {
-    db.prepare('UPDATE api_tokens SET last_used_at = ?, last_used_ip = ? WHERE id = ?').run(now, ip, row.id);
+    await db.run('UPDATE api_tokens SET last_used_at = ?, last_used_ip = ? WHERE id = ?', now, ip, row.id);
   }
   return {
     user: { id: row.user_id, username: row.username, role: lesserRole(row.token_role, row.role), email: row.email },
@@ -127,8 +131,8 @@ export function userFromApiToken(token: string, ip: string): { user: SessionUser
 }
 
 /** Expired tokens stay listed (as expired) for a week, then go. */
-export function pruneApiTokens() {
-  db.prepare('DELETE FROM api_tokens WHERE expires_at IS NOT NULL AND expires_at < ?').run(Date.now() - 7 * 86_400_000);
+export async function pruneApiTokens() {
+  await db.run('DELETE FROM api_tokens WHERE expires_at IS NOT NULL AND expires_at < ?', Date.now() - 7 * 86_400_000);
 }
 
 // ---------------------------------------------------------------- brute force

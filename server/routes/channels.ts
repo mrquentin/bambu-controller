@@ -33,14 +33,14 @@ const channelBody = {
 
 /** Notification channels (admins): ntfy, Gotify, Discord, Telegram, webhook. */
 export async function channelRoutes(app: FastifyInstance) {
-  app.get('/api/notification-channels', { config: admin }, async () => listChannels());
+  app.get('/api/notification-channels', { config: admin }, async () => await listChannels());
 
   app.post<{ Body: NotificationChannelRequest }>(
     '/api/notification-channels',
     { config: admin, schema: { body: channelBody } },
     async (request) => {
-      const created = createChannel(request.body);
-      audit(request, { action: 'channel.create', detail: { channel: created.id, name: created.name, type: created.type } });
+      const created = await createChannel(request.body);
+      await audit(request, { action: 'channel.create', detail: { channel: created.id, name: created.name, type: created.type } });
       return created;
     },
   );
@@ -49,17 +49,17 @@ export async function channelRoutes(app: FastifyInstance) {
     '/api/notification-channels/:id',
     { config: admin, schema: { params: idParams, body: channelBody } },
     async (request, reply) => {
-      const saved = updateChannel(Number(request.params.id), request.body);
+      const saved = await updateChannel(Number(request.params.id), request.body);
       if (!saved) return reply.code(404).send({ error: 'Channel not found' });
-      audit(request, { action: 'channel.update', detail: { channel: saved.id, name: saved.name, type: saved.type, enabled: saved.enabled } });
+      await audit(request, { action: 'channel.update', detail: { channel: saved.id, name: saved.name, type: saved.type, enabled: saved.enabled } });
       return saved;
     },
   );
 
   app.delete<{ Params: IdParams }>('/api/notification-channels/:id', { config: admin, schema: { params: idParams } }, async (request, reply) => {
-    const removed = deleteChannel(Number(request.params.id));
+    const removed = await deleteChannel(Number(request.params.id));
     if (!removed) return reply.code(404).send({ error: 'Channel not found' });
-    audit(request, { action: 'channel.delete', detail: { channel: removed.id, name: removed.name, type: removed.type } });
+    await audit(request, { action: 'channel.delete', detail: { channel: removed.id, name: removed.name, type: removed.type } });
     return { ok: true };
   });
 

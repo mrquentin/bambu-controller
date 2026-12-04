@@ -43,7 +43,7 @@ before(async () => {
   // No MQTT in tests: keep the connection from dialing the fake address.
   const start = PrinterConnection.prototype.start;
   PrinterConnection.prototype.start = () => {};
-  const row = manager.create({
+  const row = await manager.create({
     name: 'Fake',
     model: 'P1S',
     serial: '01P00A000000002',
@@ -58,7 +58,7 @@ before(async () => {
 });
 
 after(async () => {
-  for (const p of manager.all()) manager.remove(p);
+  for (const p of manager.all()) await manager.remove(p);
   await app.close();
 });
 

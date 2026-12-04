@@ -17,8 +17,8 @@ const SETTINGS = {
 export type SettingKey = keyof typeof SETTINGS;
 export const SETTING_KEYS = Object.keys(SETTINGS) as SettingKey[];
 
-export function getSetting<K extends SettingKey>(key: K): (typeof SETTINGS)[K]['fallback'] {
-  const row = db.prepare('SELECT value FROM app_settings WHERE key = ?').get(key) as { value: string } | undefined;
+export async function getSetting<K extends SettingKey>(key: K): Promise<(typeof SETTINGS)[K]['fallback']> {
+  const row = await db.get<{ value: string }>('SELECT value FROM app_settings WHERE key = ?', key);
   if (!row) return SETTINGS[key].fallback;
   try {
     const value = JSON.parse(row.value);
@@ -28,9 +28,10 @@ export function getSetting<K extends SettingKey>(key: K): (typeof SETTINGS)[K]['
   }
 }
 
-export function setSetting<K extends SettingKey>(key: K, value: (typeof SETTINGS)[K]['fallback']) {
+export async function setSetting<K extends SettingKey>(key: K, value: (typeof SETTINGS)[K]['fallback']) {
   if (!SETTINGS[key].valid(value)) throw new Error(`Invalid value for setting ${key}`);
-  db.prepare('INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(
+  await db.run(
+    'INSERT INTO app_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
     key,
     JSON.stringify(value),
   );
@@ -46,4 +47,4 @@ export function validSetting(key: string, json: string): boolean {
   }
 }
 
-export const loginPolicy = (): LoginPolicy => ({ requireTwoFactor: getSetting('require_2fa') });
+export const loginPolicy = async (): Promise<LoginPolicy> => ({ requireTwoFactor: await getSetting('require_2fa') });

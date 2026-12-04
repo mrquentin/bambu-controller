@@ -74,7 +74,7 @@ export async function fileRoutes(app: FastifyInstance) {
       const name = path.split('/').pop() || 'download';
       const stream = new PassThrough();
       p.ftps.download(path, stream).catch((err) => stream.destroy(err));
-      audit(request, { action: 'file.download', detail: { printer: p.connection.row.id, path } });
+      await audit(request, { action: 'file.download', detail: { printer: p.connection.row.id, path } });
       return reply
         .header('Content-Type', 'application/octet-stream')
         .header('Content-Disposition', attachmentHeader(name))
@@ -101,11 +101,11 @@ export async function fileRoutes(app: FastifyInstance) {
         if (file.file.truncated) throw tooLarge();
       } catch (err) {
         await p.ftps.remove(target).catch(() => {});
-        audit(request, { action: 'file.upload', outcome: 'failure', detail });
+        await audit(request, { action: 'file.upload', outcome: 'failure', detail });
         if ((err as { code?: string }).code === 'FST_REQ_FILE_TOO_LARGE') throw tooLarge();
         throw err;
       }
-      audit(request, { action: 'file.upload', detail });
+      await audit(request, { action: 'file.upload', detail });
       return { ok: true, name };
     }),
   );
@@ -116,7 +116,7 @@ export async function fileRoutes(app: FastifyInstance) {
     withPrinter<PathRoute>(async (p, request) => {
       const path = safeRemotePath(request.query.path);
       await p.ftps.remove(path);
-      audit(request, { action: 'file.delete', detail: { printer: p.connection.row.id, path } });
+      await audit(request, { action: 'file.delete', detail: { printer: p.connection.row.id, path } });
       return { ok: true };
     }),
   );
@@ -143,7 +143,7 @@ export async function fileRoutes(app: FastifyInstance) {
           amsMapping: body.amsMapping,
         }),
       );
-      audit(request, { action: 'printer.print_start', detail: { printer: p.connection.row.id, path, plate } });
+      await audit(request, { action: 'printer.print_start', detail: { printer: p.connection.row.id, path, plate } });
       return { ok: true };
     }),
   );

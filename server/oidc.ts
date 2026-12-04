@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import type { OidcIdentityInfo } from '../shared/api.ts';
 import { config, type OidcConfig } from './config.ts';
+import type { Queryable } from './database/types.ts';
 import { db } from './db.ts';
 
 /**
@@ -202,7 +203,8 @@ export async function startOidc(mode: OidcMode, userId: number | null): Promise<
   const nonce = crypto.randomBytes(32).toString('base64url');
   const verifier = crypto.randomBytes(32).toString('base64url');
   const now = Date.now();
-  db.prepare('INSERT INTO oidc_states (state_hash, mode, user_id, nonce, verifier, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+  await db.run(
+    'INSERT INTO oidc_states (state_hash, mode, user_id, nonce, verifier, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
     sha256hex(state),
     mode,
     mode === 'link' ? userId : null,
@@ -231,16 +233,18 @@ export interface OidcState {
 }
 
 /** Use up a sign-in in progress: once, before it expires. */
-export function takeOidcState(state: string): OidcState | null {
+export async function takeOidcState(state: string): Promise<OidcState | null> {
   if (!state || state.length > 100) return null;
-  const row = db
-    .prepare('DELETE FROM oidc_states WHERE state_hash = ? AND expires_at > ? RETURNING mode, user_id, nonce, verifier')
-    .get(sha256hex(state), Date.now()) as { mode: OidcMode; user_id: number | null; nonce: string; verifier: string } | undefined;
+  const row = await db.get<{ mode: OidcMode; user_id: number | null; nonce: string; verifier: string }>(
+    'DELETE FROM oidc_states WHERE state_hash = ? AND expires_at > ? RETURNING mode, user_id, nonce, verifier',
+    sha256hex(state),
+    Date.now(),
+  );
   return row ? { mode: row.mode, userId: row.user_id, nonce: row.nonce, verifier: row.verifier } : null;
 }
 
-export function pruneOidcStates() {
-  db.prepare('DELETE FROM oidc_states WHERE expires_at < ?').run(Date.now());
+export async function pruneOidcStates() {
+  await db.run('DELETE FROM oidc_states WHERE expires_at < ?', Date.now());
 }
 
 /** What the app uses of the provider's account. */
@@ -310,15 +314,14 @@ export async function finishOidc(code: string, state: OidcState): Promise<OidcPr
 // ---------------------------------------------------------------- linked identities
 
 /** The account linked to this provider account. */
-export function identityUser(subject: string): number | null {
-  const row = db.prepare('SELECT user_id FROM oidc_identities WHERE issuer = ? AND subject = ?').get(settings().issuer, subject) as
-    | { user_id: number }
-    | undefined;
+export async function identityUser(subject: string): Promise<number | null> {
+  const row = await db.get<{ user_id: number }>('SELECT user_id FROM oidc_identities WHERE issuer = ? AND subject = ?', settings().issuer, subject);
   return row?.user_id ?? null;
 }
 
-export function touchIdentity(subject: string, email: string | null) {
-  db.prepare('UPDATE oidc_identities SET last_used_at = ?, email = COALESCE(?, email) WHERE issuer = ? AND subject = ?').run(
+export async function touchIdentity(subject: string, email: string | null) {
+  await db.run(
+    'UPDATE oidc_identities SET last_used_at = ?, email = COALESCE(?, email) WHERE issuer = ? AND subject = ?',
     Date.now(),
     email,
     settings().issuer,
@@ -327,34 +330,33 @@ export function touchIdentity(subject: string, email: string | null) {
 }
 
 /** Link a provider account; false when it is already linked to an account. */
-export function linkIdentity(userId: number, profile: OidcProfile): boolean {
-  try {
-    db.prepare('INSERT INTO oidc_identities (user_id, issuer, subject, email, created_at, last_used_at) VALUES (?, ?, ?, ?, ?, ?)').run(
-      userId,
-      settings().issuer,
-      profile.subject,
-      profile.email,
-      Date.now(),
-      Date.now(),
-    );
-    return true;
-  } catch (err) {
-    if (/UNIQUE/.test((err as Error).message)) return false;
-    throw err;
-  }
+export async function linkIdentity(userId: number, profile: OidcProfile, q: Queryable = db): Promise<boolean> {
+  // ON CONFLICT rather than catching the error: inside a PostgreSQL
+  // transaction a failed statement aborts the whole transaction.
+  const inserted = await q.run(
+    'INSERT INTO oidc_identities (user_id, issuer, subject, email, created_at, last_used_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (issuer, subject) DO NOTHING',
+    userId,
+    settings().issuer,
+    profile.subject,
+    profile.email,
+    Date.now(),
+    Date.now(),
+  );
+  return inserted > 0;
 }
 
-export function listIdentities(userId: number): OidcIdentityInfo[] {
-  return db
-    .prepare(
-      'SELECT id, issuer, email, created_at AS createdAt, last_used_at AS lastUsedAt FROM oidc_identities WHERE user_id = ? ORDER BY created_at',
-    )
-    .all(userId) as unknown as OidcIdentityInfo[];
+export async function listIdentities(userId: number): Promise<OidcIdentityInfo[]> {
+  return db.all<OidcIdentityInfo>(
+    'SELECT id, issuer, email, created_at AS "createdAt", last_used_at AS "lastUsedAt" FROM oidc_identities WHERE user_id = ? ORDER BY created_at',
+    userId,
+  );
 }
 
-export function unlinkIdentity(userId: number, id: number): OidcIdentityInfo | null {
-  const row = db
-    .prepare('DELETE FROM oidc_identities WHERE id = ? AND user_id = ? RETURNING id, issuer, email, created_at AS createdAt, last_used_at AS lastUsedAt')
-    .get(id, userId) as OidcIdentityInfo | undefined;
+export async function unlinkIdentity(userId: number, id: number): Promise<OidcIdentityInfo | null> {
+  const row = await db.get<OidcIdentityInfo>(
+    'DELETE FROM oidc_identities WHERE id = ? AND user_id = ? RETURNING id, issuer, email, created_at AS "createdAt", last_used_at AS "lastUsedAt"',
+    id,
+    userId,
+  );
   return row ?? null;
 }

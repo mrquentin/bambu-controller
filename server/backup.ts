@@ -6,6 +6,9 @@ import { CHANNEL_TYPES, ROLES, type BackupCounts, type JobStatus } from '../shar
 import { BACKUP } from '../shared/forms.ts';
 import { CAMERA_SETTINGS } from '../shared/printer.ts';
 import { config } from './config.ts';
+import { SqliteDatabase } from './database/sqlite.ts';
+import type { Param, Queryable } from './database/types.ts';
+import { resetIdentities } from './database/copy.ts';
 import { db, dbPath } from './db.ts';
 import { HttpError } from './http-error.ts';
 import { log } from './log.ts';
@@ -374,9 +377,18 @@ export function passphraseProblem(passphrase: string): string | null {
 /** Identifies this server's recovery code key without revealing it. */
 const recoveryKeyId = () => keyedHash('backup-recovery-key-id', '');
 
-function readData(): BackupData {
-  const select = (key: TableKey) =>
-    db.prepare(`SELECT ${Object.keys(TABLES[key].columns).join(', ')} FROM ${TABLES[key].name} ORDER BY 1, 2`).all() as Row[];
+/** Every table read in one transaction: a consistent snapshot. */
+async function readData(): Promise<BackupData> {
+  const tables = await db.transaction(async (tx) => {
+    // PostgreSQL's default isolation takes a new snapshot per statement.
+    if (db.dialect === 'postgres') await tx.exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY');
+    const read = {} as Record<TableKey, Row[]>;
+    for (const key of Object.keys(TABLES) as TableKey[]) {
+      read[key] = await tx.all<Row>(`SELECT ${Object.keys(TABLES[key].columns).join(', ')} FROM ${TABLES[key].name} ORDER BY 1, 2`);
+    }
+    return read;
+  });
+  const select = (key: TableKey) => tables[key];
   const vapidKey = storedVapidJwk();
   return {
     users: select('users').map((u) => ({ ...u, totp_secret: u.totp_secret === null ? null : decrypt(String(u.totp_secret)) })),
@@ -410,8 +422,8 @@ export async function createBackup(passphrase: string, options: { compress?: boo
     cipher: { name: 'aes-256-gcm', iv: crypto.randomBytes(12).toString('base64') },
   };
   const { key, check } = await deriveKeys(passphrase, header.kdf);
-  // Read after the slow key derivation, synchronously: one consistent snapshot.
-  const data = readData();
+  // Read after the slow key derivation.
+  const data = await readData();
   const json = Buffer.from(JSON.stringify(data));
   const plain = header.compression === 'gzip' ? await gzip(json) : json;
   const cipher = crypto.createCipheriv('aes-256-gcm', key, Buffer.from(header.cipher.iv, 'base64'), { authTagLength: 16 });
@@ -608,15 +620,23 @@ export async function openBackup(raw: Buffer, passphrase: string): Promise<Opene
 
 // ---------------------------------------------------------------- import: restore
 
-function replaceData(data: BackupData) {
-  db.exec('BEGIN IMMEDIATE');
+async function replaceData(data: BackupData) {
   try {
+    await db.transaction((tx) => insertData(tx, data));
+  } catch (err) {
+    // Constraint failures (duplicate serials, a job pointing at a missing printer...).
+    throw invalid(`inconsistent data: ${(err as Error).message}`);
+  }
+}
+
+async function insertData(tx: Queryable, data: BackupData) {
+  {
     // Children first; the audit log is kept (it belongs to this server).
     for (const table of [
       'notification_channels', 'sessions', 'account_links', 'login_challenges', 'webauthn_challenges', 'oidc_states', 'recovery_codes', 'passkeys',
       'oidc_identities', 'app_settings', 'api_tokens', 'push_subscriptions', 'print_jobs', 'printers', 'users',
     ]) {
-      db.exec(`DELETE FROM ${table}`);
+      await tx.exec(`DELETE FROM ${table}`);
     }
     // Recovery codes hashed under another APP_SECRET can never match: leave them out.
     const keepCodes = data.recoveryKeyId === recoveryKeyId();
@@ -626,9 +646,7 @@ function replaceData(data: BackupData) {
     for (const key of INSERT_ORDER) {
       if (key === 'recoveryCodes' && !keepCodes) continue;
       const columns = Object.keys(TABLES[key].columns);
-      const insert = db.prepare(
-        `INSERT INTO ${TABLES[key].name} (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`,
-      );
+      const insert = `INSERT INTO ${TABLES[key].name} (${columns.join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`;
       for (const row of data[key]) {
         const values = columns.map((c) =>
           ((key === 'printers' && c === 'access_code') ||
@@ -638,37 +656,37 @@ function replaceData(data: BackupData) {
             ? encrypt(String(row[c]))
             : row[c]!,
         );
-        insert.run(...values);
+        await tx.run(insert, ...(values as Param[]));
       }
     }
-    db.exec('COMMIT');
-  } catch (err) {
-    if (db.isTransaction) db.exec('ROLLBACK');
-    // Constraint failures (duplicate serials, a job pointing at a missing printer...).
-    throw invalid(`inconsistent data: ${(err as Error).message}`);
+    // Rows came with their ids: new ones must continue after them.
+    await resetIdentities(tx, db.dialect);
   }
 }
 
 /**
  * Replace printers, users, history and push subscriptions with the backup's,
- * in one transaction, after a safety copy of the database
- * (`bambu-controller.db.bak-restore`). Every session ends; printers reconnect.
- * Returns the safety copy's file name.
+ * in one transaction. On SQLite a safety copy of the database is taken first
+ * (`bambu-controller.db.bak-restore`); PostgreSQL is the operator's to back
+ * up. Every session ends; printers reconnect. Returns the safety copy's file
+ * name, or null on PostgreSQL.
  */
-export function restoreBackup(opened: OpenedBackup): string {
-  let safety: string;
-  try {
-    safety = snapshotDatabase(db, dbPath, 'bak-restore');
-  } catch (err) {
-    throw new HttpError(500, `Could not back up the database before restoring: ${(err as Error).message}`);
+export async function restoreBackup(opened: OpenedBackup): Promise<string | null> {
+  let safety: string | null = null;
+  if (db instanceof SqliteDatabase) {
+    try {
+      safety = path.basename(snapshotDatabase(db.raw, dbPath, 'bak-restore'));
+    } catch (err) {
+      throw new HttpError(500, `Could not back up the database before restoring: ${(err as Error).message}`);
+    }
   }
   // Stop recording first: open jobs flush their progress to the current rows.
-  manager.shutdown();
+  await manager.shutdown();
   try {
-    replaceData(opened.data);
+    await replaceData(opened.data);
   } finally {
     try {
-      manager.init();
+      await manager.init();
     } catch (err) {
       log.error({ err }, 'backup restore: could not reconnect the printers');
     }
@@ -681,5 +699,5 @@ export function restoreBackup(opened: OpenedBackup): string {
       log.error({ err }, 'backup restore: could not write the push key');
     }
   }
-  return path.basename(safety);
+  return safety;
 }

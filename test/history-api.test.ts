@@ -10,14 +10,18 @@ let cookie = '';
 
 const json = { 'content-type': 'application/json', 'x-requested-with': 'test' };
 
-function addJob(printerId: number | null, name: string, status: string, startedAt: number, endedAt: number | null) {
-  return Number(
-    db
-      .prepare(
-        'INSERT INTO print_jobs (printer_id, printer_name, task, status, started_at, ended_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      )
-      .run(printerId, name, `task ${startedAt}`, status, startedAt, endedAt, endedAt ?? startedAt).lastInsertRowid,
+async function addJob(printerId: number | null, name: string, status: string, startedAt: number, endedAt: number | null) {
+  const row = await db.get<{ id: number }>(
+    'INSERT INTO print_jobs (printer_id, printer_name, task, status, started_at, ended_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id',
+    printerId,
+    name,
+    `task ${startedAt}`,
+    status,
+    startedAt,
+    endedAt,
+    endedAt ?? startedAt,
   );
+  return row!.id;
 }
 
 let runningId = 0;
@@ -35,13 +39,11 @@ before(async () => {
   cookie = String(res.headers['set-cookie']).split(';')[0];
 
   // A printer row only (no live connection is needed for history).
-  db.prepare(
-    "INSERT INTO printers (id, name, model, serial, ip, access_code, camera, created_at) VALUES (7, 'Workshop', 'P1S', 'SERIAL7', '127.0.0.1', 'x', 'auto', 0)",
-  ).run();
-  for (let i = 0; i < 30; i++) addJob(7, 'Workshop', i % 3 === 0 ? 'failed' : 'finished', i * 100_000, i * 100_000 + 60_000);
-  finishedId = addJob(7, 'Workshop', 'finished', 5_000_000, 5_060_000);
-  runningId = addJob(7, 'Workshop', 'running', 6_000_000, null);
-  addJob(null, 'Removed printer', 'finished', 7_000_000, 7_030_000);
+  await db.run("INSERT INTO printers (id, name, model, serial, ip, access_code, camera, created_at) VALUES (7, 'Workshop', 'P1S', 'SERIAL7', '127.0.0.1', 'x', 'auto', 0)");
+  for (let i = 0; i < 30; i++) await addJob(7, 'Workshop', i % 3 === 0 ? 'failed' : 'finished', i * 100_000, i * 100_000 + 60_000);
+  finishedId = await addJob(7, 'Workshop', 'finished', 5_000_000, 5_060_000);
+  runningId = await addJob(7, 'Workshop', 'running', 6_000_000, null);
+  await addJob(null, 'Removed printer', 'finished', 7_000_000, 7_030_000);
 });
 
 after(async () => {

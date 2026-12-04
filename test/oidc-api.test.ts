@@ -342,7 +342,7 @@ describe('linking', () => {
     assert.equal(res.session, undefined);
     assert.equal(res.params.get('methods'), 'totp');
     const challenge = res.params.get('challenge')!;
-    db.prepare('UPDATE users SET totp_last_step = NULL WHERE username = ?').run('linda');
+    await db.run('UPDATE users SET totp_last_step = NULL WHERE username = ?', 'linda');
     const done = await call(null, 'POST', '/api/auth/login/2fa', { challenge, code: code() });
     assert.equal(done.statusCode, 200, done.body);
 
@@ -354,7 +354,7 @@ describe('linking', () => {
   it('trusts the provider for the two-factor policy only with OIDC_2FA=provider', async () => {
     // oscar (created by OIDC, no password, no second factor) is an admin now.
     assert.equal((await call('admin', 'POST', '/api/auth/2fa/setup', { password: PASSWORD })).statusCode, 200);
-    db.prepare(`UPDATE users SET totp_secret = 'x', totp_enabled_at = 1 WHERE username = 'admin'`).run();
+    await db.run(`UPDATE users SET totp_secret = 'x', totp_enabled_at = 1 WHERE username = 'admin'`);
     assert.equal((await call('admin', 'PUT', '/api/auth/policy', { requireTwoFactor: 'admin' })).statusCode, 200);
 
     const local = await signIn({ sub: 'u-1', groups: ['admins'] });

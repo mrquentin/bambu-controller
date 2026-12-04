@@ -175,13 +175,12 @@ describe('notification fan-out', () => {
     globalThis.fetch = realFetch;
   });
 
-  function subscriber(name: string, endpoint: string) {
+  async function subscriber(name: string, endpoint: string) {
     const ua = crypto.createECDH('prime256v1');
     ua.generateKeys();
-    const userId = Number(
-      db.prepare('INSERT INTO users (username, password_hash, created_at) VALUES (?, ?, ?)').run(name, 'x', Date.now()).lastInsertRowid,
-    );
-    const saved = saveSubscription(
+    const created = await db.get<{ id: number }>('INSERT INTO users (username, password_hash, created_at) VALUES (?, ?, ?) RETURNING id', name, 'x', Date.now());
+    const userId = created!.id;
+    const saved = await saveSubscription(
       userId,
       { endpoint, p256dh: ua.getPublicKey().toString('base64url'), auth: crypto.randomBytes(16).toString('base64url') },
       null,
@@ -190,16 +189,16 @@ describe('notification fan-out', () => {
   }
 
   it('sends only to subscriptions that want the event, and drops expired ones', async () => {
-    const a = subscriber('fan-a', 'https://a.push.example/1');
-    const b = subscriber('fan-b', 'https://b.push.example/2');
-    db.prepare('UPDATE push_subscriptions SET on_finished = 0 WHERE id = ?').run(b.id);
+    const a = await subscriber('fan-a', 'https://a.push.example/1');
+    const b = await subscriber('fan-b', 'https://b.push.example/2');
+    await db.run('UPDATE push_subscriptions SET on_finished = 0 WHERE id = ?', b.id);
 
     await notifyPrinterEvent(printer, event({ type: 'job_finished' }));
     assert.deepEqual(calls.map((c) => c.url), ['https://a.push.example/1']);
     assert.equal(calls[0].headers['Content-Encoding'], 'aes128gcm');
     assert.equal(calls[0].headers.Topic, 'printer-7-finished');
     assert.match(calls[0].headers.Authorization, /^vapid t=/);
-    const row = db.prepare('SELECT last_success_at FROM push_subscriptions WHERE id = ?').get(a.id) as { last_success_at: number };
+    const row = (await db.get('SELECT last_success_at FROM push_subscriptions WHERE id = ?', a.id)) as { last_success_at: number };
     assert.ok(row.last_success_at > 0);
 
     // Nobody asked for "started" (off by default).
@@ -212,8 +211,8 @@ describe('notification fan-out', () => {
     statusFor = (url) => (url.includes('b.push') ? 410 : 500);
     await notifyPrinterEvent(printer, event({ type: 'job_failed', printError: 0 }));
     assert.equal(calls.length, 2);
-    assert.equal(db.prepare('SELECT id FROM push_subscriptions WHERE id = ?').get(b.id), undefined);
-    assert.ok(db.prepare('SELECT id FROM push_subscriptions WHERE id = ?').get(a.id));
+    assert.equal((await db.get('SELECT id FROM push_subscriptions WHERE id = ?', b.id)), undefined);
+    assert.ok((await db.get('SELECT id FROM push_subscriptions WHERE id = ?', a.id)));
     statusFor = () => 201;
   });
 
@@ -226,9 +225,9 @@ describe('notification fan-out', () => {
     assert.equal(calls.length, first);
   });
 
-  it('deletes subscriptions with their user', () => {
-    const c = subscriber('fan-c', 'https://c.push.example/3');
-    db.prepare('DELETE FROM users WHERE id = ?').run(c.userId);
-    assert.equal(db.prepare('SELECT id FROM push_subscriptions WHERE id = ?').get(c.id), undefined);
+  it('deletes subscriptions with their user', async () => {
+    const c = await subscriber('fan-c', 'https://c.push.example/3');
+    await db.run('DELETE FROM users WHERE id = ?', c.userId);
+    assert.equal((await db.get('SELECT id FROM push_subscriptions WHERE id = ?', c.id)), undefined);
   });
 });
