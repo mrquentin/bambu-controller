@@ -3,6 +3,7 @@ import type { Role } from '../shared/api.ts';
 import type { MailLocale } from '../shared/forms.ts';
 import { config, type SmtpConfig } from './config.ts';
 import { log } from './log.ts';
+import { keyExchangeOptions } from './tls-groups.ts';
 
 /**
  * Outgoing email (invitations, password resets) through the SMTP server of
@@ -28,7 +29,7 @@ export function transportOptions(smtp: SmtpConfig) {
     requireTLS: !implicitTls && smtp.tls !== 'none',
     ignoreTLS: smtp.tls === 'none',
     auth: smtp.user ? { user: smtp.user, pass: smtp.password ?? '' } : undefined,
-    tls: { minVersion: 'TLSv1.2' as const },
+    tls: { minVersion: 'TLSv1.2' as const, ...keyExchangeOptions() },
     connectionTimeout: 15_000,
     greetingTimeout: 15_000,
     socketTimeout: 30_000,

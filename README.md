@@ -324,6 +324,8 @@ for findings, fixes, accepted risks, monitoring and the incident-response runboo
 - Printer connections verify the printer's certificate against Bambu Lab's CA and its serial
   number (can be disabled per printer for models with a different CA).
 - Access codes are encrypted at rest (AES-256-GCM) and never sent to the browser.
+- Built-in HTTPS and SMTP prefer the hybrid post-quantum key exchange `X25519MLKEM768`
+  (falling back to X25519/P-256 for older clients). Behind a reverse proxy, enable it there.
 - Strict CSP and security headers, CSRF protection, rate limiting, account lockout, password
   policy, optional two-factor authentication (TOTP), idle session timeout, session revocation
   and a security audit log (Settings).
