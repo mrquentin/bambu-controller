@@ -13,13 +13,15 @@
   <ReadMe>https://github.com/mrquentin/bambu-controller#readme</ReadMe>
   <Overview>Self-hosted web app to monitor and control Bambu Lab 3D printers in LAN Only Mode - no cloud, no account.&#xD;
 &#xD;
-Live camera (A1/P1 JPEG, X1/H2/P2S RTSPS), print job control, temperatures, fans, lights, motion, AMS, HMS alerts, SD card browser with timelapse player, G-code console, multi-user login and a security audit log.&#xD;
+Live camera (A1/P1 JPEG, X1/H2/P2S RTSPS), print job control, temperatures, fans, lights, motion, AMS, HMS alerts, SD card browser with timelapse player, G-code console, accounts with roles (viewer / operator / admin) and invitation links, optional email (invitations, password resets, sign-in by email) and a security audit log.&#xD;
 &#xD;
 Before the first start:&#xD;
 1. Set APP_SECRET to a long random string (e.g. openssl rand -base64 32), or APP_SECRET_FILE to a file holding it. It encrypts the printers' access codes; keep a copy, the database can't be decrypted without it.&#xD;
 2. The container runs as nobody:users (99:100). If the appdata folder already exists with another owner, run: chown -R 99:100 /mnt/user/appdata/bambu-controller&#xD;
 &#xD;
-On each printer enable LAN Only Mode (and Developer Mode on recent firmware); on X1-series printers also enable LAN Mode Liveview. Then open the web UI, create the first account and add the printers (they are discovered automatically).</Overview>
+On each printer enable LAN Only Mode (and Developer Mode on recent firmware); on X1-series printers also enable LAN Mode Liveview. Then open the web UI, create the first account and add the printers (they are discovered automatically).&#xD;
+&#xD;
+Optional email: fill in the SMTP fields and Public URL (advanced view) to send invitations and password reset links, and to enable &quot;Forgot password?&quot;.</Overview>
   <Category>HomeAutomation: Tools:Utilities</Category>
   <WebUI>http://[IP]:[PORT:8080]/</WebUI>
   <TemplateURL>https://raw.githubusercontent.com/mrquentin/bambu-controller/main/unraid/bambu-controller.xml</TemplateURL>
@@ -48,6 +50,7 @@ On each printer enable LAN Only Mode (and Developer Mode on recent firmware); on
   <Config Name="SMTP TLS" Target="SMTP_TLS" Default="auto|tls|starttls|none" Mode="" Description="auto: implicit TLS on port 465, required STARTTLS otherwise. none: no encryption, only for a relay on a trusted network." Type="Variable" Display="advanced" Required="false" Mask="false">auto</Config>
   <Config Name="SMTP user" Target="SMTP_USER" Default="" Mode="" Description="SMTP login, if the server needs one." Type="Variable" Display="advanced" Required="false" Mask="false"/>
   <Config Name="SMTP password" Target="SMTP_PASSWORD" Default="" Mode="" Description="SMTP password (or SMTP_PASSWORD_FILE: path to a file holding it)." Type="Variable" Display="advanced" Required="false" Mask="true"/>
+  <Config Name="SMTP_PASSWORD_FILE" Target="SMTP_PASSWORD_FILE" Default="" Mode="" Description="Instead of SMTP password: path inside the container to a file holding it (e.g. /run/secrets/SMTP_PASSWORD; add a read-only Path mapping for it). Leave SMTP password blank when set." Type="Variable" Display="advanced" Required="false" Mask="false"/>
   <Config Name="SMTP sender" Target="SMTP_FROM" Default="" Mode="" Description="Sender address, e.g. Bambu Controller &lt;printers@example.com&gt;. Required with SMTP server." Type="Variable" Display="advanced" Required="false" Mask="false"/>
   <Config Name="Audit log retention (days)" Target="AUDIT_RETENTION_DAYS" Default="90" Mode="" Description="How long security events are kept (Settings - Security log)." Type="Variable" Display="advanced" Required="false" Mask="false">90</Config>
   <Config Name="Log level" Target="LOG_LEVEL" Default="info|warn|error|debug" Mode="" Description="Container log verbosity." Type="Variable" Display="advanced" Required="false" Mask="false">info</Config>
