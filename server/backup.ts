@@ -16,7 +16,7 @@ import { decrypt, encrypt } from './secrets.ts';
 import { vapidKeysFromJwk } from './webpush.ts';
 
 /**
- * Settings backups: printers, users, print history and push subscriptions in
+ * Settings backups: printers, users, API tokens, print history and push subscriptions in
  * one file, for host moves and APP_SECRET rotation.
  *
  * The file is JSON. A plain-text header says what it is (format version, the
@@ -50,10 +50,10 @@ const KEY_CHECK_LABEL = 'bambu-controller backup key check';
 // ---------------------------------------------------------------- tables
 
 /**
- * The columns a backup carries, per table, as of schema 3. A migration that
+ * The columns a backup carries, per table, as of schema 4. A migration that
  * adds or changes a column must update this list too, and keep backups from
  * older schemas (down to MIN_BACKUP_SCHEMA) restorable: fill the new column's
- * default for them before validating (test/backup-api.test.ts).
+ * default for them before validating, and a new table sets `since` (test/backup-api.test.ts).
  */
 type Kind = 'int' | 'int?' | 'str' | 'str?';
 interface Column {
@@ -64,6 +64,8 @@ interface Column {
 interface Table {
   name: string;
   columns: Record<string, Column>;
+  /** First schema version with this table: older backups restore it empty. */
+  since?: number;
   /** Extra check on a valid row: an error message or null. */
   check?: (row: Record<string, unknown>) => string | null;
 }
@@ -124,6 +126,24 @@ const TABLES = {
       paused_at: intOrNull,
     },
   },
+  apiTokens: {
+    name: 'api_tokens',
+    since: 4,
+    columns: {
+      id: int,
+      user_id: int,
+      name: str,
+      // SHA-256 of a random token: not tied to APP_SECRET, restores as is.
+      token_hash: str,
+      hint: str,
+      role: { kind: 'str', values: ROLES },
+      created_at: int,
+      expires_at: intOrNull,
+      last_used_at: intOrNull,
+      last_used_ip: strOrNull,
+    },
+    check: (row) => (/^[0-9a-f]{64}$/.test(String(row.token_hash)) ? null : 'bad token hash'),
+  },
   pushSubscriptions: {
     name: 'push_subscriptions',
     columns: {
@@ -159,13 +179,14 @@ interface BackupData {
   printers: Row[];
   printJobs: Row[];
   pushSubscriptions: Row[];
+  apiTokens: Row[];
   /** The push (VAPID) key pair the subscriptions are bound to. */
   vapidKey: crypto.JsonWebKey | null;
 }
 
 const TABLE_KEYS = Object.keys(TABLES) as TableKey[];
 /** Restore order (foreign keys: users and printers before the rows that point at them). */
-const INSERT_ORDER: TableKey[] = ['users', 'printers', 'printJobs', 'pushSubscriptions'];
+const INSERT_ORDER: TableKey[] = ['users', 'printers', 'printJobs', 'pushSubscriptions', 'apiTokens'];
 const MAX_STRING = 64 * 1024;
 
 const countsOf = (data: BackupData): BackupCounts => ({
@@ -249,6 +270,7 @@ function readData(): BackupData {
     printJobs: select('printJobs'),
     // Subscriptions are bound to the VAPID key: without it they are worthless.
     pushSubscriptions: vapidKey ? select('pushSubscriptions') : [],
+    apiTokens: select('apiTokens'),
     vapidKey,
   };
 }
@@ -392,10 +414,16 @@ function validRow(table: Table, value: unknown, where: string): Row {
   return row as Row;
 }
 
-function validData(value: unknown): BackupData {
-  const data = exactKeys(value, [...TABLE_KEYS, 'vapidKey'], 'the data');
+function validData(value: unknown, schemaVersion: number): BackupData {
+  // Tables added after the backup's schema are absent from it and restore empty.
+  const present = TABLE_KEYS.filter((key) => schemaVersion >= ((TABLES[key] as Table).since ?? 0));
+  const data = exactKeys(value, [...present, 'vapidKey'], 'the data');
   const out = {} as BackupData;
   for (const key of TABLE_KEYS) {
+    if (!present.includes(key)) {
+      out[key] = [];
+      continue;
+    }
     const rows = data[key];
     if (!Array.isArray(rows)) throw invalid(`${key} must be a list`);
     out[key] = rows.map((row, i) => validRow(TABLES[key], row, `${key}[${i}]`));
@@ -446,7 +474,7 @@ export async function openBackup(raw: Buffer, passphrase: string): Promise<Opene
   } catch {
     throw invalid('unreadable data');
   }
-  const data = validData(json);
+  const data = validData(json, file.schemaVersion);
   return { data, createdAt: file.createdAt, schemaVersion: file.schemaVersion, counts: countsOf(data) };
 }
 
@@ -456,7 +484,7 @@ function replaceData(data: BackupData) {
   db.exec('BEGIN IMMEDIATE');
   try {
     // Children first; the audit log is kept (it belongs to this server).
-    for (const table of ['sessions', 'account_links', 'push_subscriptions', 'print_jobs', 'printers', 'users']) {
+    for (const table of ['sessions', 'account_links', 'api_tokens', 'push_subscriptions', 'print_jobs', 'printers', 'users']) {
       db.exec(`DELETE FROM ${table}`);
     }
     for (const key of INSERT_ORDER) {

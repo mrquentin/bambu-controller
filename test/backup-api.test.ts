@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -85,7 +86,34 @@ function snapshot() {
     })),
     jobs: db.prepare('SELECT * FROM print_jobs ORDER BY id').all(),
     push: db.prepare('SELECT * FROM push_subscriptions ORDER BY id').all(),
+    tokens: db.prepare('SELECT * FROM api_tokens ORDER BY id').all(),
   };
+}
+
+/**
+ * Decrypt a backup file, change its data and header, and encrypt it again with
+ * the same passphrase: stands in for a backup made by another release.
+ */
+function reseal(raw: Buffer, change: (data: Record<string, unknown>, header: Record<string, unknown>) => void): Buffer {
+  const file = JSON.parse(raw.toString());
+  const derived = crypto.scryptSync(PASSPHRASE, Buffer.from(file.kdf.salt, 'base64'), 64, {
+    N: file.kdf.N, r: file.kdf.r, p: file.kdf.p, maxmem: 256 * 1024 * 1024,
+  });
+  const key = derived.subarray(0, 32);
+  const aad = (h: typeof file) =>
+    Buffer.from(JSON.stringify([h.format, h.formatVersion, h.schemaVersion, h.appVersion, h.createdAt, h.compression,
+      [h.kdf.name, h.kdf.N, h.kdf.r, h.kdf.p, h.kdf.salt], [h.cipher.name, h.cipher.iv]]));
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(file.cipher.iv, 'base64'));
+  decipher.setAAD(aad(file));
+  decipher.setAuthTag(Buffer.from(file.tag, 'base64'));
+  const plain = Buffer.concat([decipher.update(Buffer.from(file.payload, 'base64')), decipher.final()]);
+  const data = JSON.parse((file.compression === 'gzip' ? zlib.gunzipSync(plain) : plain).toString());
+  change(data, file);
+  const json = Buffer.from(JSON.stringify(data));
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, Buffer.from(file.cipher.iv, 'base64'));
+  cipher.setAAD(aad(file));
+  const payload = Buffer.concat([cipher.update(file.compression === 'gzip' ? zlib.gzipSync(json) : json), cipher.final()]);
+  return Buffer.from(JSON.stringify({ ...file, payload: payload.toString('base64'), tag: cipher.getAuthTag().toString('base64') }));
 }
 
 const userCount = () => (db.prepare('SELECT COUNT(*) AS n FROM users').get() as { n: number }).n;
@@ -110,6 +138,9 @@ before(async () => {
   db.prepare(
     "INSERT INTO print_jobs (printer_id, printer_name, task, status, started_at, ended_at, updated_at) VALUES (NULL, 'Gone', 'cube', 'failed', 30, 40, 40)",
   ).run();
+  db.prepare(
+    "INSERT INTO api_tokens (user_id, name, token_hash, hint, role, created_at, expires_at) VALUES (2, 'Home Assistant', ?, 'bc_abcd', 'viewer', 60, NULL)",
+  ).run(crypto.createHash('sha256').update('bc_test-token').digest('hex'));
   getVapidKeys();
   db.prepare(
     "INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth, user_agent, on_started, created_at) VALUES (2, 'https://push.example.com/abc', 'pkey', 'akey', 'Firefox', 1, 50)",
@@ -166,6 +197,7 @@ describe('backup import', () => {
     db.prepare("UPDATE printers SET name = 'Renamed', access_code = ? WHERE id = 4").run(encrypt('00000000'));
     db.prepare('DELETE FROM print_jobs').run();
     db.prepare('DELETE FROM push_subscriptions').run();
+    db.prepare('DELETE FROM api_tokens').run();
     assert.equal((await call('admin', 'POST', '/api/users', { username: 'later', password: PASSWORD })).statusCode, 200);
 
     const res = await importBackup('admin', file);
@@ -182,6 +214,9 @@ describe('backup import', () => {
     assert.equal((await call('operator', 'GET', '/api/printers')).statusCode, 401);
     await login('admin');
     await login('operator');
+    // API tokens keep working (only their hash is stored, not tied to APP_SECRET).
+    const bearer = await app.inject({ method: 'GET', url: '/api/v1/printers', headers: { authorization: 'Bearer bc_test-token' } });
+    assert.equal(bearer.statusCode, 200, bearer.body);
     assert.equal((await call(null, 'POST', '/api/auth/login', { username: 'later', password: PASSWORD })).statusCode, 401);
     // The printer reconnects with the restored settings.
     assert.equal(manager.get(4)?.connection.row.access_code, ACCESS_CODE);
@@ -257,6 +292,24 @@ describe('backup import', () => {
     res = await importBackup('admin', Buffer.from(JSON.stringify({ ...file, formatVersion: BACKUP_FORMAT_VERSION + 1 })));
     assert.equal(res.statusCode, 400);
     assert.match(res.json().error, /made by a newer version/);
+  });
+
+  it('restores a backup from before API tokens (schema 3) with no tokens', async () => {
+    const file = reseal(await exportBackup(), (data, header) => {
+      delete data.apiTokens;
+      header.schemaVersion = 3;
+    });
+    const res = await importBackup('admin', file);
+    assert.equal(res.statusCode, 200, res.body);
+    assert.equal(snapshot().tokens.length, 0);
+    await login('admin');
+    // ...but a schema 4+ backup must carry the table.
+    const missing = reseal(await exportBackup(), (data) => {
+      delete data.apiTokens;
+    });
+    const refused = await importBackup('admin', missing);
+    assert.equal(refused.statusCode, 400);
+    assert.match(refused.json().error, /missing field "apiTokens"/);
   });
 
   it('restores under a different APP_SECRET', async () => {

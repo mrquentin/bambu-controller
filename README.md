@@ -117,7 +117,7 @@ The server's VAPID key pair is generated on first use and stored encrypted in `d
 ### Backup and restore
 
 Settings → **Backup** (admins) downloads one file with the printers (access codes included),
-users (password hashes, roles, email addresses), print history and the devices subscribed to
+users (password hashes, roles, email addresses), API tokens, print history and the devices subscribed to
 notifications (with the server's push key, so they keep working). It doesn't include sessions,
 pending invitation / reset links, the security log, or environment settings (`APP_SECRET`,
 SMTP, …).
