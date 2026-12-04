@@ -101,7 +101,64 @@ function packageVersion(): string {
   }
 }
 
+/**
+ * Public address of the app (scheme, host, optional port): links in emails are
+ * built from it, never from the request's Host header, which a client controls
+ * (a reset email pointing to an attacker's site).
+ */
+function publicUrl(): string | null {
+  const value = optional('PUBLIC_URL');
+  if (!value) return null;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    throw new Error(`Invalid PUBLIC_URL="${value}" (expected e.g. https://printers.example.com)`);
+  }
+  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash || url.pathname !== '/') {
+    throw new Error(`Invalid PUBLIC_URL="${value}" (expected http(s)://host[:port] without path, credentials or query)`);
+  }
+  return url.origin;
+}
+
+export type SmtpTls = 'auto' | 'tls' | 'starttls' | 'none';
+
+export interface SmtpConfig {
+  host: string;
+  port: number;
+  /**
+   * auto: implicit TLS on port 465, STARTTLS (required) otherwise;
+   * none: plain SMTP, only for a relay on a trusted network.
+   */
+  tls: SmtpTls;
+  user: string | null;
+  password: string | null;
+  /** Sender, e.g. "Bambu Controller <printers@example.com>". */
+  from: string;
+}
+
+/** Email (invitations, password resets) is on when SMTP_HOST is set; the rest is then required. */
+function smtp(publicUrl: string | null): SmtpConfig | null {
+  const host = optional('SMTP_HOST');
+  const password = secret('SMTP_PASSWORD', 1);
+  const user = optional('SMTP_USER');
+  const from = optional('SMTP_FROM');
+  if (!host) {
+    if (user || password || from) throw new Error('SMTP_USER, SMTP_PASSWORD and SMTP_FROM need SMTP_HOST');
+    return null;
+  }
+  if (!from) throw new Error('SMTP_FROM is required with SMTP_HOST (e.g. "Bambu Controller <printers@example.com>")');
+  if (!publicUrl) throw new Error('PUBLIC_URL is required with SMTP_HOST: links in emails are built from it');
+  if (Boolean(user) !== Boolean(password)) throw new Error('SMTP_USER and SMTP_PASSWORD go together');
+  const tls = str('SMTP_TLS', 'auto') as SmtpTls;
+  if (!['auto', 'tls', 'starttls', 'none'].includes(tls)) {
+    throw new Error(`Invalid SMTP_TLS="${tls}" (expected auto, tls, starttls or none)`);
+  }
+  return { host, port: num('SMTP_PORT', 587, 1), tls, user, password, from };
+}
+
 const tlsCertFile = optional('TLS_CERT_FILE');
+const publicUrlValue = publicUrl();
 const tlsKeyFile = optional('TLS_KEY_FILE');
 
 export const config = {
@@ -137,6 +194,10 @@ export const config = {
    * rejects mailto:…@localhost, so default to the project's URL.
    */
   vapidSubject: str('VAPID_SUBJECT', 'https://github.com/mrquentin/bambu-controller'),
+  /** Public address of the app, for links in emails (PUBLIC_URL). */
+  publicUrl: publicUrlValue,
+  /** Outgoing email; null = no email features (admins hand out links themselves). */
+  smtp: smtp(publicUrlValue),
   /** Static frontend build. */
   webDist: path.resolve(import.meta.dirname, '../web/dist'),
 };

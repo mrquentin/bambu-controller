@@ -1,223 +1,197 @@
-<script lang="ts">
-  import { onMount } from 'svelte';
-  import type { AuditRecord, SessionInfo } from '../../../shared/api.ts';
-  import { ACCOUNT } from '../../../shared/forms.ts';
-  import Notifications from '../components/Notifications.svelte';
-  import { api } from '../lib/api';
-  import { orToast, toast, toastError } from '../lib/toast.svelte';
-  import { can } from '../lib/session.svelte';
-  import { confirmAction } from '../lib/confirm.svelte';
-  import { LOCALES, LOCALE_NAMES, formatDate, formatTimeAgo, i18n, setLocale, t, type LocaleChoice } from '../lib/i18n.svelte';
+<script lang="ts" module>
+  import type { Role } from '../../../shared/api.ts';
+  import type { MessageKey } from '../lib/i18n.svelte';
 
-  let sessions = $state<SessionInfo[]>([]);
-  let auditLog = $state<AuditRecord[]>([]);
-  let auditFilter = $state<'all' | 'problems'>('all');
-  let pw = $state({ current: '', next: '', confirm: '' });
-  let version = $state<string | null>(null);
+  /** Settings sections, grouped as in the side menu; `role` hides a group from lesser accounts. */
+  export const SETTINGS_GROUPS = [
+    { label: 'settings.groupAccount', items: ['profile', 'password', 'sessions', 'notifications'] },
+    { label: 'settings.groupPreferences', items: ['appearance'] },
+    { label: 'settings.groupAdmin', role: 'admin', items: ['users', 'invitations', 'mail', 'security'] },
+  ] as const satisfies readonly { label: MessageKey; role?: Role; items: readonly string[] }[];
 
-  const loadSessions = async () => (sessions = await orToast(api<SessionInfo[]>('/api/auth/sessions'), []));
-  const loadAudit = async () => {
-    if (can('admin')) auditLog = await orToast(api<AuditRecord[]>('/api/audit'), []);
-  };
-
-  onMount(() => {
-    api<{ version: string }>('/api/health').then((h) => (version = h.version)).catch(() => {});
-    loadSessions();
-    loadAudit();
-  });
-
-  const shownAudit = $derived(auditFilter === 'all' ? auditLog : auditLog.filter((a) => a.outcome !== 'success'));
-
-  async function changePassword(event: SubmitEvent) {
-    event.preventDefault();
-    if (pw.next !== pw.confirm) return toast(t('settings.newPasswordMismatch'), 'error');
-    try {
-      await api('/api/auth/password', { body: { current: pw.current, next: pw.next } });
-      pw = { current: '', next: '', confirm: '' };
-      toast(t('settings.passwordChanged'), 'success');
-      loadSessions();
-      loadAudit();
-    } catch (err) {
-      toastError(err);
-    }
-  }
-
-  async function revoke(s: SessionInfo) {
-    const ok = await confirmAction({
-      title: t('settings.confirmSignOut'),
-      message: t('settings.confirmSignOutText', { device: browser(s.userAgent) }),
-      confirmLabel: t('settings.signOut'),
-      danger: true,
-    });
-    if (!ok) return;
-    try {
-      await api(`/api/auth/sessions/${s.id}`, { method: 'DELETE' });
-      loadSessions();
-    } catch (err) {
-      toastError(err);
-    }
-  }
-
-  async function revokeOthers() {
-    const ok = await confirmAction({
-      title: t('settings.confirmSignOutOthers'),
-      message: t('settings.confirmSignOutOthersText'),
-      confirmLabel: t('settings.signOut'),
-      danger: true,
-    });
-    if (!ok) return;
-    try {
-      await api('/api/auth/sessions/revoke-others', { method: 'POST' });
-      toast(t('settings.othersSignedOut'), 'success');
-      loadSessions();
-    } catch (err) {
-      toastError(err);
-    }
-  }
-
-  const when = (at: number) => (at ? formatDate(at) : '—');
-
-  function browser(ua: string | null) {
-    if (!ua) return t('settings.unknownDevice');
-    const b = /Edg\//.test(ua) ? 'Edge' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : t('settings.browser');
-    const os = /Windows/.test(ua) ? 'Windows' : /Android/.test(ua) ? 'Android' : /iPhone|iPad/.test(ua) ? 'iOS' : /Mac OS/.test(ua) ? 'macOS' : /Linux/.test(ua) ? 'Linux' : '';
-    return os ? t('settings.browserOn', { browser: b, os }) : b;
-  }
-
-  const detailText = (d: AuditRecord['detail']) =>
-    d ? Object.entries(d).map(([k, v]) => `${k}: ${typeof v === 'object' ? JSON.stringify(v) : v}`).join(' · ') : '';
+  export type SettingsSection = (typeof SETTINGS_GROUPS)[number]['items'][number];
 </script>
 
-<div class="container stack narrow">
-  <div class="row">
-    <div class="stack" style="gap:0">
-      <nav class="crumbs" aria-label={t('common.breadcrumb')}><a href="#/">{t('nav.printers')}</a><span>›</span></nav>
-      <h1>{t('nav.settings')}</h1>
-    </div>
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import type { SessionUser } from '../../../shared/api.ts';
+  import { t } from '../lib/i18n.svelte';
+  import { can } from '../lib/session.svelte';
+  import { api } from '../lib/api';
+  import Appearance from '../components/settings/Appearance.svelte';
+  import Invitations from '../components/settings/Invitations.svelte';
+  import Mail from '../components/settings/Mail.svelte';
+  import Profile from '../components/settings/Profile.svelte';
+  import Notifications from '../components/settings/Notifications.svelte';
+  import Password from '../components/settings/Password.svelte';
+  import SecurityLog from '../components/settings/SecurityLog.svelte';
+  import Sessions from '../components/settings/Sessions.svelte';
+  import Users from '../components/settings/Users.svelte';
+
+  let { section, user }: { section: string | undefined; user: SessionUser } = $props();
+
+  const TITLES: Record<SettingsSection, MessageKey> = {
+    profile: 'profile.title',
+    password: 'settings.sectionPassword',
+    sessions: 'settings.sessions',
+    notifications: 'notif.title',
+    appearance: 'settings.appearance',
+    users: 'settings.users',
+    invitations: 'settings.sectionInvitations',
+    mail: 'mail.title',
+    security: 'settings.securityLog',
+  };
+
+  const groups = $derived(SETTINGS_GROUPS.filter((g) => !('role' in g) || can(g.role)));
+  const allowed = $derived(groups.flatMap((g) => [...g.items]) as SettingsSection[]);
+  // Unknown or not allowed (e.g. an admin section for another role): the first section.
+  const current = $derived<SettingsSection>(allowed.includes(section as SettingsSection) ? (section as SettingsSection) : allowed[0]!);
+
+  let version = $state<string | null>(null);
+  onMount(() => {
+    api<{ version: string }>('/api/health').then((h) => (version = h.version)).catch(() => {});
+  });
+</script>
+
+<div class="container">
+  <div class="stack" style="gap:0">
+    <nav class="crumbs" aria-label={t('common.breadcrumb')}><a href="#/">{t('nav.printers')}</a><span>›</span></nav>
+    <h1>{t('nav.settings')}</h1>
   </div>
 
-  <section class="card row">
-    <label class="field language">
-      {t('settings.language')}
-      <select value={i18n.choice} onchange={(e) => setLocale(e.currentTarget.value as LocaleChoice)}>
-        <option value="auto">{t('settings.languageAuto')}</option>
-        {#each LOCALES as l}<option value={l} lang={l}>{LOCALE_NAMES[l]}</option>{/each}
-      </select>
-    </label>
-  </section>
-
-  <Notifications deviceName={browser} />
-
-  <section class="card">
-    <header><h2>{t('settings.changePassword')}</h2></header>
-    <form class="stack" onsubmit={changePassword}>
-      <label class="field">{t('settings.currentPassword')}<input type="password" bind:value={pw.current} autocomplete="current-password" required /></label>
-      <label class="field">{t('settings.newPassword')}<input type="password" bind:value={pw.next} autocomplete="new-password" minlength={ACCOUNT.password.minLength} maxlength={ACCOUNT.password.maxLength} required /></label>
-      <label class="field">{t('settings.confirmNewPassword')}<input type="password" bind:value={pw.confirm} autocomplete="new-password" required /></label>
-      <span class="muted small">{t('auth.passwordHint')}</span>
-      <div><button class="primary">{t('settings.changePassword')}</button></div>
-    </form>
-  </section>
-
-  <section class="card stack">
-    <header style="margin:0">
-      <h2>{t('settings.sessions')}</h2>
-      <button class="small" onclick={revokeOthers} disabled={sessions.length < 2}>{t('settings.signOutOthers')}</button>
-    </header>
-    <table class="stacked">
-      <tbody>
-        {#each sessions as s (s.id)}
-          <tr>
-            <td>
-              {browser(s.userAgent)}
-              {#if s.current}<span class="badge plain tone-ok">{t('settings.thisDevice')}</span>{/if}
-              <div class="muted small">{s.ip ?? t('settings.unknownIp')} · {t('settings.signedIn', { when: when(s.createdAt) })}</div>
-            </td>
-            <td class="muted small" title={when(s.lastSeenAt)}>{t('settings.active', { when: formatTimeAgo(s.lastSeenAt) })}</td>
-            <td style="text-align:right">
-              {#if !s.current}<button class="small danger" onclick={() => revoke(s)}>{t('settings.signOut')}</button>{/if}
-            </td>
-          </tr>
-        {/each}
-      </tbody>
-    </table>
-  </section>
-
-  {#if can('admin')}
-  <section class="card stack">
-    <header style="margin:0">
-      <h2>{t('settings.securityLog')}</h2>
-      <div class="row">
-        <button class="small" class:active={auditFilter === 'all'} onclick={() => (auditFilter = 'all')}>{t('settings.all')}</button>
-        <button class="small" class:active={auditFilter === 'problems'} onclick={() => (auditFilter = 'problems')}>
-          {t('settings.failures')}
-        </button>
-        <button class="small" onclick={loadAudit}>{t('common.reload')}</button>
-      </div>
-    </header>
-    <div class="log">
-      <table>
-        <tbody>
-          {#each shownAudit as a (a.id)}
-            <tr>
-              <td class="nowrap muted small">{when(a.at)}</td>
-              <td>
-                <code class="small">{a.action}</code>
-                {#if a.outcome !== 'success'}<span class="badge plain tone-{a.outcome === 'blocked' ? 'danger' : 'warn'}">{t(`settings.outcome.${a.outcome}`)}</span>{/if}
-                <div class="muted small">{a.username ?? '—'} · {a.ip ?? '—'}{a.detail ? ` · ${detailText(a.detail)}` : ''}</div>
-              </td>
-            </tr>
-          {:else}
-            <tr><td class="muted small">{t('settings.nothingLogged')}</td></tr>
+  <div class="layout">
+    <nav class="sections" aria-label={t('settings.sections')}>
+      {#each groups as g}
+        <div class="group">
+          <div class="group-label">{t(g.label)}</div>
+          {#each g.items as s}
+            <a href="#/settings/{s}" class:current={current === s} aria-current={current === s ? 'page' : undefined}>{t(TITLES[s])}</a>
           {/each}
-        </tbody>
-      </table>
-    </div>
-    <p class="muted small" style="margin:0">{t('settings.auditRetention', { env: 'AUDIT_RETENTION_DAYS' })}</p>
-  </section>
-  {/if}
+        </div>
+      {/each}
+      <div class="about muted small">
+        Bambu Controller {version ? `v${version}` : ''}<br />
+        <a href="https://github.com/mrquentin/bambu-controller" target="_blank" rel="noreferrer">{t('settings.source')}</a>
+      </div>
+    </nav>
 
-  <footer class="muted small about">
-    Bambu Controller {version ? `v${version}` : ''} ·
-    <a href="https://github.com/mrquentin/bambu-controller" target="_blank" rel="noreferrer">{t('settings.source')}</a>
-  </footer>
+    <div class="content stack">
+      {#key current}
+        {#if current === 'profile'}<Profile {user} />
+        {:else if current === 'password'}<Password />
+        {:else if current === 'sessions'}<Sessions />
+        {:else if current === 'notifications'}<Notifications />
+        {:else if current === 'appearance'}<Appearance />
+        {:else if current === 'users'}<Users {user} />
+        {:else if current === 'invitations'}<Invitations />
+        {:else if current === 'mail'}<Mail />
+        {:else if current === 'security'}<SecurityLog />
+        {/if}
+      {/key}
+      <p class="about-bottom muted small">
+        Bambu Controller {version ? `v${version}` : ''} ·
+        <a href="https://github.com/mrquentin/bambu-controller" target="_blank" rel="noreferrer">{t('settings.source')}</a>
+      </p>
+    </div>
+  </div>
 </div>
 
 <style>
-  .narrow {
-    max-width: 820px;
+  .layout {
+    display: grid;
+    grid-template-columns: 220px minmax(0, 1fr);
+    gap: 24px;
+    align-items: start;
+    margin-top: 16px;
+    max-width: 1080px;
   }
-  .log {
-    max-height: 420px;
-    overflow: auto;
+  .sections {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    position: sticky;
+    top: calc(var(--offline-banner-height, 0px) + 72px);
+  }
+  .group {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .group-label {
+    font-size: 0.75rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--muted);
+    padding: 0 10px 4px;
+  }
+  .sections a {
+    display: block;
+    padding: 7px 10px;
+    border-radius: var(--radius-sm);
+    color: var(--text);
+  }
+  .sections a:hover {
+    background: var(--hover);
+    text-decoration: none;
+  }
+  .sections a.current {
+    background: var(--card-2);
+    box-shadow: inset 3px 0 0 var(--accent);
+    font-weight: 600;
   }
   .about {
+    padding: 0 10px;
+  }
+  .about-bottom {
+    display: none;
     text-align: center;
-    padding: 8px 0 24px;
   }
-  .nowrap {
-    white-space: nowrap;
-    vertical-align: top;
+  .about a {
+    display: inline;
+    padding: 0;
+    color: var(--muted);
   }
-  .log :global(div) {
-    word-break: break-word;
+  .about a:hover {
+    background: none;
+    text-decoration: underline;
   }
-  @media (max-width: 700px) {
-    .stacked tr {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) auto;
+
+  /* Phones and small tablets: the menu becomes a scrollable row of tabs above the content. */
+  @media (max-width: 800px) {
+    .layout {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 12px;
+    }
+    .sections {
+      position: static;
+      flex-direction: row;
+      gap: 4px;
+      overflow-x: auto;
+      scrollbar-width: none;
       border-bottom: 1px solid var(--border);
-      padding: 6px 0;
     }
-    .stacked td {
-      border-bottom: none;
-      padding: 2px 4px;
+    .group {
+      flex-direction: row;
     }
-    .stacked td:first-child {
-      grid-column: 1 / -1;
+    .group-label,
+    .about {
+      display: none;
     }
-    .log .nowrap {
-      white-space: normal;
+    .about-bottom {
+      display: block;
+    }
+    .sections a {
+      white-space: nowrap;
+      border-radius: 0;
+      padding: 10px 12px;
+      border-bottom: 2px solid transparent;
+      margin-bottom: -1px;
+    }
+    .sections a.current {
+      background: none;
+      box-shadow: none;
+      border-bottom-color: var(--accent);
     }
   }
 </style>

@@ -166,7 +166,7 @@ describe('invitations', () => {
   it('anyone holding the token can preview it; a wrong token is refused', async () => {
     const res = await call(null, 'POST', '/api/auth/link', { token });
     assert.equal(res.statusCode, 200);
-    assert.deepEqual({ ...(res.json() as object), expiresAt: 0 }, { kind: 'invite', role: 'operator', username: null, expiresAt: 0 });
+    assert.deepEqual({ ...(res.json() as object), expiresAt: 0 }, { kind: 'invite', role: 'operator', username: null, email: null, expiresAt: 0 });
     assert.equal((await call(null, 'POST', '/api/auth/link', { token: 'nope' })).statusCode, 404);
   });
 

@@ -6,7 +6,8 @@ A small self-hosted web app to monitor and control **Bambu Lab printers in LAN-o
 no cloud, no account, just your printers.
 
 - 🔐 Login with local accounts (scrypt-hashed passwords, HTTP-only session cookies)
-- 👥 Roles (viewer / operator / admin), invitation links and admin-issued password reset links
+- 👥 Roles (viewer / operator / admin), invitation links and password reset links; optional email
+  (sign in with it, "Forgot password?", invitations sent by email)
 - ➕ Add printers by SSDP discovery or manually (IP, serial, access code)
 - 📋 Printer list with live status, progress and temperatures
 - 📷 Live camera view: JPEG stream (A1 / P1) or RTSPS via ffmpeg (X1 / H2 / P2S)
@@ -55,15 +56,39 @@ Each account has a role; each role can do everything the previous one can:
 | **Operator** | also control printers: commands, start / pause / stop prints, uploads, deletions, G-code console |
 | **Admin** | also add, edit and remove printers, manage users and read the security log |
 
-Admins manage accounts on the **Users** page:
+Admins manage accounts in **Settings → Administration** (account menu, top right → *Settings*), which other roles don't see:
 
-- **Invitation links**: pick a role and an expiry (1 hour to 7 days), then share the link
+- **Invitations**: pick a role and an expiry (1 hour to 7 days), then share the link
   privately. Whoever opens it chooses their username and password. Each link works once
   and is shown only when it's created; pending links can be revoked.
-- **Password reset links**: there is no email, so an admin creates a one-time link (valid
-  24 hours) for a user who forgot their password. Using it signs that account out everywhere.
+- **Password reset links**: an admin creates a one-time link (valid 24 hours) for a user who
+  forgot their password. Using it signs that account out everywhere.
 - Accounts can also be created directly with a password, and roles changed at any time
   (applies to open sessions immediately). There is always at least one admin.
+
+Each account can have an **email address** (Settings → Profile; admins can set it too). It
+signs in like the username and must be unique.
+
+#### Email (optional)
+
+With SMTP configured (see below), users can reset a forgotten password themselves
+(*Forgot password?* on the sign-in page, link valid 24 hours, at most one email every 5
+minutes per account), and admins can send invitations and reset links by email. An
+emailed invitation gives the new account that address. Settings → Administration →
+**Email** shows the status and sends a test message to your own address.
+
+```bash
+SMTP_HOST=smtp.example.com
+SMTP_PORT=587                     # 465 = implicit TLS; STARTTLS is required otherwise
+SMTP_USER=printers@example.com
+SMTP_PASSWORD=…                   # or SMTP_PASSWORD_FILE=/run/secrets/SMTP_PASSWORD
+SMTP_FROM="Bambu Controller <printers@example.com>"
+PUBLIC_URL=https://printers.example.com
+```
+
+`PUBLIC_URL` is required: links in emails are built from it, never from the address the
+request came in on (which a client can forge to send reset links to their own site).
+Without SMTP, "Forgot password?" tells users to ask an administrator.
 
 Accounts that existed before roles were introduced are admins.
 
@@ -164,6 +189,12 @@ GitHub Release, then builds, scans, pushes and attests the image. Repository pol
 | `AUDIT_RETENTION_DAYS` | `90` | how long the security log is kept |
 | `FFMPEG_PATH` | `ffmpeg` | ffmpeg binary for RTSPS cameras / AVI playback |
 | `VAPID_SUBJECT` | `https://github.com/mrquentin/bambu-controller` | contact sent to browser push services (`mailto:you@example.com` or an `https:` URL) |
+| `SMTP_HOST` | — | SMTP server; turns on email (invitations, password resets). Needs `SMTP_FROM` and `PUBLIC_URL` |
+| `SMTP_PORT` | `587` | `465` for implicit TLS |
+| `SMTP_TLS` | `auto` | `auto` (implicit TLS on 465, required STARTTLS otherwise), `tls`, `starttls`, or `none` (relay on a trusted network only) |
+| `SMTP_USER` / `SMTP_PASSWORD` | — | SMTP login; `SMTP_PASSWORD_FILE` reads the password from a file |
+| `SMTP_FROM` | — | sender, e.g. `Bambu Controller <printers@example.com>` |
+| `PUBLIC_URL` | — | address of the app (`https://host[:port]`), used for links in emails |
 
 #### Secrets from files (`APP_SECRET_FILE`)
 

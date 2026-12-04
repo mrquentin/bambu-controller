@@ -19,9 +19,10 @@ setup('first-run setup creates the admin, then logout and login work', async ({ 
   await page.getByLabel('Confirm password').fill(ADMIN.password);
   await page.getByRole('button', { name: 'Create account' }).click();
   await expect(page.getByRole('heading', { name: 'Printers', level: 1 })).toBeVisible();
-  await expect(page.getByText(ADMIN.username, { exact: true })).toBeVisible();
-
-  await page.getByRole('button', { name: 'Log out' }).click();
+  // The account menu shows who is signed in and signs out.
+  await page.getByRole('button', { name: 'Account' }).click();
+  await expect(page.getByRole('menu').getByText(ADMIN.username, { exact: true })).toBeVisible();
+  await page.getByRole('menuitem', { name: 'Log out' }).click();
   await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible();
   await expect(page.getByLabel('Confirm password')).toHaveCount(0);
 
@@ -37,7 +38,7 @@ setup('first-run setup creates the admin, then logout and login work', async ({ 
 
   // A reload keeps the session.
   await page.reload();
-  await expect(page.getByRole('button', { name: 'Log out' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Account' })).toBeVisible();
 
   await page.context().storageState({ path: 'test-results/.auth/admin.json' });
 });

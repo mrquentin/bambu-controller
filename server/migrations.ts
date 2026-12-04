@@ -159,6 +159,21 @@ export const migrations: readonly Migration[] = [
       `);
     },
   },
+  {
+    version: 3,
+    description: 'account emails',
+    up(db) {
+      db.exec(`
+        -- Optional; when set, signs in like the username and receives password
+        -- resets. Unique, ignoring case (NULLs don't collide).
+        ALTER TABLE users ADD COLUMN email TEXT COLLATE NOCASE;
+        CREATE UNIQUE INDEX users_email ON users(email);
+
+        -- Invitations sent by email: the account created from it gets this address.
+        ALTER TABLE account_links ADD COLUMN email TEXT;
+      `);
+    },
+  },
 ];
 
 export const LATEST_VERSION = migrations.at(-1)?.version ?? 0;

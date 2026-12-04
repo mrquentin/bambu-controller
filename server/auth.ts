@@ -120,9 +120,11 @@ export function userFromToken(token: string | undefined): SessionUser | null {
   const hash = sha256(token);
   const row = db
     .prepare(
-      'SELECT u.id, u.username, u.role, s.expires_at, s.last_seen_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?',
+      'SELECT u.id, u.username, u.role, u.email, s.expires_at, s.last_seen_at FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?',
     )
-    .get(hash) as { id: number; username: string; role: Role; expires_at: number; last_seen_at: number } | undefined;
+    .get(hash) as
+    | { id: number; username: string; role: Role; email: string | null; expires_at: number; last_seen_at: number }
+    | undefined;
   if (!row) return null;
   const now = Date.now();
   if (row.expires_at < now || (row.last_seen_at && now - row.last_seen_at > config.sessionIdleMs)) {
@@ -133,7 +135,7 @@ export function userFromToken(token: string | undefined): SessionUser | null {
     db.prepare('UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?').run(now, hash);
   }
   // The role is read on every request: a change applies to open sessions at once.
-  return { id: row.id, username: row.username, role: row.role };
+  return { id: row.id, username: row.username, role: row.role, email: row.email };
 }
 
 export function listSessions(userId: number, currentToken: string | undefined): SessionInfo[] {
@@ -178,6 +180,22 @@ export function findUser(username: string): UserRow | undefined {
   return db.prepare('SELECT * FROM users WHERE username = ?').get(username) as UserRow | undefined;
 }
 
+/**
+ * The account to sign in to: `login` is a username or an email address. A
+ * username wins, and `loginTaken` keeps one account's email from being
+ * another's username, so the answer is never ambiguous.
+ */
+export function findUserByLogin(login: string): UserRow | undefined {
+  return findUser(login) ?? (db.prepare('SELECT * FROM users WHERE email = ?').get(login) as UserRow | undefined);
+}
+
+/** Whether `value` is already some other account's username or email (case-insensitive). */
+export function loginTaken(value: string, exceptUserId: number | null = null): boolean {
+  return !!db
+    .prepare('SELECT 1 FROM users WHERE (username = ? OR email = ?) AND id IS NOT ?')
+    .get(value, value, exceptUserId);
+}
+
 export function getUser(id: number): UserRow | undefined {
   return db.prepare('SELECT * FROM users WHERE id = ?').get(id) as UserRow | undefined;
 }
@@ -185,7 +203,7 @@ export function getUser(id: number): UserRow | undefined {
 export function listUsers(): UserInfo[] {
   return db
     .prepare(
-      `SELECT u.id, u.username, u.role, u.created_at AS createdAt,
+      `SELECT u.id, u.username, u.role, u.email, u.created_at AS createdAt,
               (SELECT MAX(s.last_seen_at) FROM sessions s WHERE s.user_id = u.id) AS lastSeenAt
        FROM users u ORDER BY u.username`,
     )
@@ -194,11 +212,15 @@ export function listUsers(): UserInfo[] {
 }
 
 /** Returns the new user's id. */
-export async function createUser(username: string, password: string, role: Role): Promise<number> {
+export async function createUser(username: string, password: string, role: Role, email: string | null = null): Promise<number> {
   const result = db
-    .prepare('INSERT INTO users (username, password_hash, role, created_at) VALUES (?, ?, ?, ?)')
-    .run(username, await hashPassword(password), role, Date.now());
+    .prepare('INSERT INTO users (username, password_hash, role, email, created_at) VALUES (?, ?, ?, ?, ?)')
+    .run(username, await hashPassword(password), role, email, Date.now());
   return Number(result.lastInsertRowid);
+}
+
+export function setEmail(userId: number, email: string | null) {
+  db.prepare('UPDATE users SET email = ? WHERE id = ?').run(email, userId);
 }
 
 /** The first-run account (an admin): returns its id, or null when an account already exists. */
@@ -247,6 +269,7 @@ interface AccountLinkRow {
   kind: AccountLinkKind;
   role: Role | null;
   user_id: number | null;
+  email: string | null;
   note: string | null;
   created_at: number;
   expires_at: number;
@@ -265,6 +288,7 @@ const linkInfo = (l: AccountLinkRow): AccountLinkInfo => ({
   kind: l.kind,
   role: l.role,
   username: l.username,
+  email: l.email,
   note: l.note,
   createdBy: l.created_by_name,
   createdAt: l.created_at,
@@ -272,14 +296,14 @@ const linkInfo = (l: AccountLinkRow): AccountLinkInfo => ({
 });
 
 export type NewAccountLink =
-  | { kind: 'invite'; role: Role; note: string | null }
+  | { kind: 'invite'; role: Role; note: string | null; email: string | null }
   | { kind: 'reset'; userId: number };
 
 /**
  * Create a one-time link. The token is returned once and only its hash is
  * stored. A new password reset replaces the user's previous one.
  */
-export function createAccountLink(link: NewAccountLink, createdBy: number, ttlMs: number) {
+export function createAccountLink(link: NewAccountLink, createdBy: number | null, ttlMs: number) {
   const token = crypto.randomBytes(32).toString('base64url');
   const hash = sha256(token);
   const now = Date.now();
@@ -287,12 +311,13 @@ export function createAccountLink(link: NewAccountLink, createdBy: number, ttlMs
   try {
     if (link.kind === 'reset') db.prepare(`DELETE FROM account_links WHERE kind = 'reset' AND user_id = ?`).run(link.userId);
     db.prepare(
-      'INSERT INTO account_links (token_hash, kind, role, user_id, note, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      'INSERT INTO account_links (token_hash, kind, role, user_id, email, note, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
     ).run(
       hash,
       link.kind,
       link.kind === 'invite' ? link.role : null,
       link.kind === 'reset' ? link.userId : null,
+      link.kind === 'invite' ? link.email : null,
       link.kind === 'invite' ? link.note : null,
       createdBy,
       now,
@@ -304,7 +329,7 @@ export function createAccountLink(link: NewAccountLink, createdBy: number, ttlMs
     throw err;
   }
   const row = db.prepare(`${LINK_SELECT} WHERE l.token_hash = ?`).get(hash) as unknown as AccountLinkRow;
-  return { token, link: linkInfo(row) };
+  return { token, link: linkInfo(row), emailedTo: null as string | null };
 }
 
 /** Links that can still be used, newest first. */
@@ -339,6 +364,13 @@ export function revokeAccountLink(id: string): AccountLinkInfo | null {
   if (!row) return null;
   db.prepare('DELETE FROM account_links WHERE token_hash = ?').run(row.token_hash);
   return linkInfo(row);
+}
+
+/** A reset the user requested themselves ("Forgot password?") within the last `ms`. */
+export function recentSelfServiceReset(userId: number, ms: number): boolean {
+  return !!db
+    .prepare(`SELECT 1 FROM account_links WHERE kind = 'reset' AND user_id = ? AND created_by IS NULL AND created_at > ?`)
+    .get(userId, Date.now() - ms);
 }
 
 export function pruneAccountLinks() {

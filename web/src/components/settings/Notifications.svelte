@@ -1,14 +1,14 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { api } from '../lib/api';
-  import { PUSH_EVENTS, type PushDevice, type PushEventKind } from '../../../shared/api.ts';
-  import { currentSubscription, endpointFingerprint, pushBlocker, subscribe } from '../lib/push';
-  import { orToast, toast, toastError } from '../lib/toast.svelte';
-  import { formatDate, formatTimeAgo, t } from '../lib/i18n.svelte';
-  import { confirmAction } from '../lib/confirm.svelte';
-  import Trans from './Trans.svelte';
+  import { api } from '../../lib/api';
+  import { PUSH_EVENTS, type PushDevice, type PushEventKind } from '../../../../shared/api.ts';
+  import { currentSubscription, endpointFingerprint, pushBlocker, subscribe } from '../../lib/push';
+  import { orToast, toast, toastError } from '../../lib/toast.svelte';
+  import { formatDate, formatTimeAgo, t } from '../../lib/i18n.svelte';
+  import { deviceName } from '../../lib/devices';
+  import { confirmAction } from '../../lib/confirm.svelte';
+  import Trans from '../Trans.svelte';
 
-  let { deviceName }: { deviceName: (ua: string | null) => string } = $props();
 
   const blocker = pushBlocker();
   let permission = $state<NotificationPermission>(blocker ? 'default' : Notification.permission);
@@ -192,20 +192,5 @@
     flex-wrap: nowrap;
     font-size: 0.9rem;
     cursor: pointer;
-  }
-  @media (max-width: 700px) {
-    .stacked tr {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr) auto;
-      border-bottom: 1px solid var(--border);
-      padding: 6px 0;
-    }
-    .stacked td {
-      border-bottom: none;
-      padding: 2px 4px;
-    }
-    .stacked td:first-child {
-      grid-column: 1 / -1;
-    }
   }
 </style>

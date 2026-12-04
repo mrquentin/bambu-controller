@@ -7,8 +7,9 @@ Legend: ☐ todo · ◐ in progress · ☑ done
 
 ## 1. Foundations (hard to change after 1.0)
 
-- ◐ **User roles and user management**: admin / operator / viewer roles, a Users page,
-  invitation links, admin-issued password reset links (branch `feat/user-management`).
+- ☑ **User roles and user management**: admin / operator / viewer roles, invitation and
+  password reset links (v0.6.0); account menu, Settings sections, optional email with SMTP
+  (sign in by email, "Forgot password?", emailed invitations) (branch `feat/settings-sections`).
   Later: limit accounts to some printers; optional open self-registration with a default role.
 - ☐ **API tokens and a versioned REST API**: scoped bearer tokens for scripts and Home
   Assistant; treat `shared/api.ts` as a contract (`/api/v1` prefix or an OpenAPI spec).

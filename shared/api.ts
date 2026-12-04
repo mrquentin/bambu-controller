@@ -8,6 +8,8 @@ import type { CameraKind, CameraSetting, ConnectionStatus } from './printer.ts';
 export interface AuthState {
   setupRequired: boolean;
   user: SessionUser | null;
+  /** Email is set up (SMTP_HOST): "Forgot password?" and emailed links are available. */
+  mail: boolean;
 }
 
 /**
@@ -27,12 +29,15 @@ export interface SessionUser {
   id: number;
   username: string;
   role: Role;
+  /** Optional; signs in like the username and receives password resets. */
+  email: string | null;
 }
 
 export interface UserInfo {
   id: number;
   username: string;
   role: Role;
+  email: string | null;
   createdAt: number;
   /** Most recent activity of any of the user's sessions; null when signed out everywhere. */
   lastSeenAt: number | null;
@@ -53,7 +58,10 @@ export interface AccountLinkInfo {
   role: Role | null;
   /** Password resets: the account it applies to. */
   username: string | null;
+  /** Invitations sent by email: the address, which the new account gets. */
+  email: string | null;
   note: string | null;
+  /** null for resets the user requested ("Forgot password?"). */
   createdBy: string | null;
   createdAt: number;
   expiresAt: number;
@@ -63,6 +71,8 @@ export interface AccountLinkInfo {
 export interface CreatedAccountLink {
   token: string;
   link: AccountLinkInfo;
+  /** The address it was emailed to, if it was. */
+  emailedTo: string | null;
 }
 
 /** What an anonymous visitor holding a valid link may know about it. */
@@ -70,6 +80,8 @@ export interface AccountLinkPreview {
   kind: AccountLinkKind;
   role: Role | null;
   username: string | null;
+  /** Invitations sent by email: the new account's address (fixed). */
+  email: string | null;
   expiresAt: number;
 }
 

@@ -63,5 +63,6 @@ export interface UserRow {
   username: string;
   password_hash: string;
   role: Role;
+  email: string | null;
   created_at: number;
 }

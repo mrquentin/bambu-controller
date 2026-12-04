@@ -3,8 +3,8 @@ import { card, expect, test } from './fixtures.ts';
 const VIEWER = { username: 'watcher', password: 'Watch-Only-42!' };
 
 test('an invited viewer can watch printers but not control or manage them', async ({ page, browser, printerId }) => {
-  // The admin creates an invitation link on the Users page.
-  await page.goto('/#/users');
+  // The admin creates an invitation link in Settings → Invitations.
+  await page.goto('/#/settings/invitations');
   const invite = card(page, 'Invite someone');
   await invite.getByLabel('Role').selectOption('viewer');
   await invite.getByLabel('Note (optional)').fill('e2e');
@@ -12,7 +12,7 @@ test('an invited viewer can watch printers but not control or manage them', asyn
   const linkInput = invite.getByLabel('Link');
   await expect(linkInput).toHaveValue(/\/#\/link\/[\w-]{43}$/);
   const link = await linkInput.inputValue();
-  await expect(invite.getByText('Invitation · Viewer')).toBeVisible();
+  await expect(card(page, 'Pending links').getByText('Invitation · Viewer')).toBeVisible();
 
   // Someone else opens it in a fresh browser (not signed in) and creates their account.
   const context = await browser.newContext({ storageState: undefined });
@@ -26,9 +26,20 @@ test('an invited viewer can watch printers but not control or manage them', asyn
     await guest.getByRole('button', { name: 'Create account' }).click();
 
     await expect(guest.getByRole('heading', { name: 'Printers', level: 1 })).toBeVisible();
-    await expect(guest.getByText(VIEWER.username, { exact: true })).toBeVisible();
+    await guest.getByRole('button', { name: 'Account' }).click();
+    await expect(guest.getByRole('menu').getByText(VIEWER.username, { exact: true })).toBeVisible();
+    await expect(guest.getByRole('menu').getByText('Viewer')).toBeVisible();
+    await guest.keyboard.press('Escape');
     await expect(guest.getByRole('link', { name: /Add printer/ })).toHaveCount(0);
-    await expect(guest.getByRole('link', { name: 'Users' })).toHaveCount(0);
+
+    // No administration sections in Settings, even when asked for by URL.
+    await guest.goto('/#/settings/users');
+    const sections = guest.getByRole('navigation', { name: 'Settings sections' });
+    await expect(sections.getByRole('link', { name: 'Profile' })).toHaveAttribute('aria-current', 'page');
+    for (const name of ['Users', 'Invitations', 'Email', 'Security log']) {
+      await expect(sections.getByRole('link', { name, exact: true })).toHaveCount(0);
+    }
+    await expect(guest.getByText('Administration')).toHaveCount(0);
 
     // Read-only printer page: controls disabled, no edit link.
     await guest.goto(`/#/printer/${printerId}`);
@@ -43,9 +54,10 @@ test('an invited viewer can watch printers but not control or manage them', asyn
     await context.close();
   }
 
-  // Back on the admin side: the new account is listed with its role, the link is gone.
+  // Back on the admin side: the link is gone and the new account is listed with its role.
   await page.reload();
-  const users = card(page, 'Users');
-  await expect(users.getByLabel(`Role of ${VIEWER.username}`)).toHaveValue('viewer');
   await expect(page.getByText('Invitation · Viewer')).toHaveCount(0);
+  await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('link', { name: 'Users' }).click();
+  const users = card(page, /^Users$/);
+  await expect(users.getByLabel(`Role of ${VIEWER.username}`)).toHaveValue('viewer');
 });

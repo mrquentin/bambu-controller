@@ -12,7 +12,7 @@
   import EditPrinter from './pages/EditPrinter.svelte';
   import Settings from './pages/Settings.svelte';
   import History from './pages/History.svelte';
-  import Users from './pages/Users.svelte';
+  import AccountMenu from './components/AccountMenu.svelte';
   import AccountLink from './pages/AccountLink.svelte';
   import { can, session } from './lib/session.svelte';
   import ThemeSwitcher from './components/ThemeSwitcher.svelte';
@@ -24,6 +24,7 @@
     loading: true,
     setupRequired: false,
     user: null,
+    mail: false,
   });
 
   // Server unreachable on startup: keep "Loading…" (the offline banner explains) and retry on reconnect.
@@ -31,7 +32,7 @@
   async function refreshAuth() {
     try {
       const s = await api('/api/auth/state');
-      auth = { loading: false, setupRequired: s.setupRequired, user: s.user };
+      auth = { loading: false, setupRequired: s.setupRequired, user: s.user, mail: s.mail };
     } catch (err) {
       if (err instanceof NetworkError && auth.loading) retryAuth = true;
       else auth = { ...auth, loading: false };
@@ -61,12 +62,20 @@
   // Before the DOM updates, so pages see the role from their first render.
   $effect.pre(() => {
     session.user = auth.user;
+    session.mail = auth.mail;
+    session.refresh = refreshAuth;
   });
 
   const detail = $derived(printerRoute(route.path));
   const edit = $derived(match('/printer/:id/edit', route.path));
   // Invitation / password reset links work whether or not someone is signed in.
   const link = $derived(match('/link/:token', route.path));
+  const settings = $derived(route.path === '/settings' ? ({} as Record<string, string>) : match('/settings/:section', route.path));
+
+  // The Users page moved into Settings: keep old bookmarks working.
+  $effect(() => {
+    if (route.path === '/users') navigate('/settings/users');
+  });
 
   async function linkUsed() {
     await refreshAuth();
@@ -83,7 +92,7 @@
   {#key link.token}<AccountLink token={link.token} signedInAs={auth.user?.username ?? null} onDone={linkUsed} />{/key}
 {:else if !auth.user}
   <div class="corner"><ThemeSwitcher /></div>
-  <Login setup={auth.setupRequired} onAuthenticated={refreshAuth} />
+  <Login setup={auth.setupRequired} mail={auth.mail} onAuthenticated={refreshAuth} />
 {:else}
   <nav class="topbar">
     <a class="brand" href="#/" aria-label="Bambu Controller">
@@ -93,20 +102,15 @@
     <span class="spacer"></span>
     <ThemeSwitcher />
     <a class="btn small nav-history" href="#/history">{t('nav.history')}</a>
-    {#if can('admin')}<a class="btn small" href="#/users">{t('nav.users')}</a>{/if}
-    <a class="btn small" href="#/settings">{t('nav.settings')}</a>
-    <span class="muted small user">{auth.user.username}</span>
-    <button class="small ghost" onclick={logout}>{t('nav.logout')}</button>
+    <AccountMenu user={auth.user} onLogout={logout} />
   </nav>
 
   {#if route.path === '/'}
     <Printers />
   {:else if route.path === '/add' && can('admin')}
     <AddPrinter />
-  {:else if route.path === '/users' && can('admin')}
-    <Users user={auth.user} />
-  {:else if route.path === '/settings'}
-    <Settings />
+  {:else if settings}
+    <Settings section={settings.section} user={auth.user} />
   {:else if route.path === '/history'}
     <History />
   {:else if edit && can('admin')}
