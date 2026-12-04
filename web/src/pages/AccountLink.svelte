@@ -83,9 +83,16 @@
         </label>
         <label class="field">
           {preview.email ? t('common.email') : t('link.emailOptional')}
-          <input type="email" bind:value={email} autocomplete="email" readonly={!!preview.email} maxlength={ACCOUNT.email.maxLength} />
-          <span class="muted small">{t('link.emailHint')}</span>
+          <input
+            type="email"
+            bind:value={email}
+            autocomplete="email"
+            readonly={!!preview.email}
+            maxlength={ACCOUNT.email.maxLength}
+            aria-describedby="email-hint"
+          />
         </label>
+        <span class="muted small" id="email-hint">{t('link.emailHint')}</span>
       {:else}
         <!-- Lets password managers file the new password under the right account. -->
         <input type="text" hidden autocomplete="username" value={preview.username} />

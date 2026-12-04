@@ -1,18 +1,21 @@
 import { card, expect, test } from './fixtures.ts';
 
-const VIEWER = { username: 'watcher', password: 'Watch-Only-42!' };
+// Unique per run, like the invitation note below: a retry runs against the same server.
+const VIEWER = { username: `watcher-${Date.now().toString(36)}`, password: 'Watch-Only-42!' };
 
 test('an invited viewer can watch printers but not control or manage them', async ({ page, browser, printerId }) => {
   // The admin creates an invitation link in Settings → Invitations.
   await page.goto('/#/settings/invitations');
   const invite = card(page, 'Invite someone');
   await invite.getByLabel('Role').selectOption('viewer');
-  await invite.getByLabel('Note (optional)').fill('e2e');
+  // Unique per run: a retry finds the previous attempt's invitation still pending.
+  const note = `e2e ${Date.now()}`;
+  await invite.getByLabel('Note (optional)').fill(note);
   await invite.getByRole('button', { name: 'Create invitation link' }).click();
   const linkInput = invite.getByLabel('Link');
   await expect(linkInput).toHaveValue(/\/#\/link\/[\w-]{43}$/);
   const link = await linkInput.inputValue();
-  await expect(card(page, 'Pending links').getByText('Invitation · Viewer')).toBeVisible();
+  await expect(card(page, 'Pending links').getByRole('cell').filter({ hasText: note })).toContainText('Invitation · Viewer');
 
   // Someone else opens it in a fresh browser (not signed in) and creates their account.
   const context = await browser.newContext({ storageState: undefined });
@@ -20,7 +23,7 @@ test('an invited viewer can watch printers but not control or manage them', asyn
     const guest = await context.newPage();
     await guest.goto(link);
     await expect(guest.getByText("You've been invited to Bambu Controller as Viewer")).toBeVisible();
-    await guest.getByLabel('Username').fill(VIEWER.username);
+    await guest.getByLabel('Username', { exact: true }).fill(VIEWER.username);
     await guest.getByLabel('Password', { exact: true }).fill(VIEWER.password);
     await guest.getByLabel('Confirm password').fill(VIEWER.password);
     await guest.getByRole('button', { name: 'Create account' }).click();
@@ -56,7 +59,7 @@ test('an invited viewer can watch printers but not control or manage them', asyn
 
   // Back on the admin side: the link is gone and the new account is listed with its role.
   await page.reload();
-  await expect(page.getByText('Invitation · Viewer')).toHaveCount(0);
+  await expect(page.getByText(note)).toHaveCount(0);
   await page.getByRole('navigation', { name: 'Settings sections' }).getByRole('link', { name: 'Users' }).click();
   const users = card(page, /^Users$/);
   await expect(users.getByLabel(`Role of ${VIEWER.username}`)).toHaveValue('viewer');
