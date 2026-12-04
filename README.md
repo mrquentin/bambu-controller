@@ -114,6 +114,43 @@ needs attention, HMS alerts, started) and a test button. Requirements:
 
 The server's VAPID key pair is generated on first use and stored encrypted in `data/vapid.key`.
 
+### Backup and restore
+
+Settings → **Backup** (admins) downloads one file with the printers (access codes included),
+users (password hashes, roles, email addresses), print history and the devices subscribed to
+notifications (with the server's push key, so they keep working). It doesn't include sessions,
+pending invitation / reset links, the security log, or environment settings (`APP_SECRET`,
+SMTP, …).
+
+- The file is JSON. Its contents are encrypted (AES-256-GCM) with a key derived from a
+  passphrase you choose when you download it (scrypt, 12 characters minimum). Without the
+  passphrase the file is useless, and it can't be recovered. It does **not** depend on
+  `APP_SECRET`.
+- **Restore** (same section): pick the file and enter its passphrase. The server checks it all
+  first: a wrong passphrase, a damaged or edited file, or a backup from a newer version (newer
+  database schema) is refused without changing anything. Then, in one transaction, it
+  **replaces** all printers, users, history and notification devices with the backup's,
+  encrypts access codes again under the current `APP_SECRET` and reconnects the printers.
+- Everyone is signed out, including you. Sign in with an account from the backup.
+- Before restoring, the current database is copied to `data/bambu-controller.db.bak-restore`
+  (only the latest copy is kept). To undo a restore, stop the app and put that file back as
+  `bambu-controller.db`.
+- Export and restore are recorded in the security log. The log itself stays with the server.
+
+**Moving to a new host:** download a backup, start the app on the new host, create the
+first account (any name, it is replaced), then restore the backup there.
+
+**Rotating `APP_SECRET`** (or moving from `data/secret.key` to `APP_SECRET`):
+
+1. Settings → Backup → download a backup.
+2. Stop the app and set the new `APP_SECRET` (or `APP_SECRET_FILE`).
+3. Move the old database out of the way: rename `data/bambu-controller.db` (and its `-wal` /
+   `-shm` files, if any) and delete `data/vapid.key`. Access codes in the old database can't
+   be read with the new secret.
+4. Start the app, create the first account, then restore the backup and sign in again.
+5. Once everything works, delete the old database files and the backup file (or keep the
+   backup somewhere safe).
+
 ### Docker
 
 Images are published to the GitHub Container Registry for `linux/amd64` and `linux/arm64`:

@@ -6,7 +6,7 @@
   export const SETTINGS_GROUPS = [
     { label: 'settings.groupAccount', items: ['profile', 'password', 'sessions', 'tokens', 'notifications'] },
     { label: 'settings.groupPreferences', items: ['appearance'] },
-    { label: 'settings.groupAdmin', role: 'admin', items: ['users', 'invitations', 'mail', 'security'] },
+    { label: 'settings.groupAdmin', role: 'admin', items: ['users', 'invitations', 'mail', 'backup', 'security'] },
   ] as const satisfies readonly { label: MessageKey; role?: Role; items: readonly string[] }[];
 
   export type SettingsSection = (typeof SETTINGS_GROUPS)[number]['items'][number];
@@ -20,6 +20,7 @@
   import { api } from '../lib/api';
   import ApiTokens from '../components/settings/ApiTokens.svelte';
   import Appearance from '../components/settings/Appearance.svelte';
+  import Backup from '../components/settings/Backup.svelte';
   import Invitations from '../components/settings/Invitations.svelte';
   import Mail from '../components/settings/Mail.svelte';
   import Profile from '../components/settings/Profile.svelte';
@@ -41,6 +42,7 @@
     users: 'settings.users',
     invitations: 'settings.sectionInvitations',
     mail: 'mail.title',
+    backup: 'backup.title',
     security: 'settings.securityLog',
   };
 
@@ -88,6 +90,7 @@
         {:else if current === 'users'}<Users {user} />
         {:else if current === 'invitations'}<Invitations />
         {:else if current === 'mail'}<Mail />
+        {:else if current === 'backup'}<Backup />
         {:else if current === 'security'}<SecurityLog />
         {/if}
       {/key}

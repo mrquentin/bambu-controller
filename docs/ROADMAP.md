@@ -15,8 +15,11 @@ Legend: ☐ todo · ◐ in progress · ☑ done
   with a role capped by the owner's current role, optional expiry, last use, revocation (admins
   see and revoke all); the API is served under `/api/v1` with `shared/api.ts` as its contract,
   documented in [API.md](API.md) (branch `feat/api-tokens`). Later: an OpenAPI spec.
-- ☐ **Backup / restore of settings**: export and import printers, users and history, with
-  access codes re-encrypted under a passphrase (host moves, `APP_SECRET` rotation).
+- ☑ **Backup / restore of settings**: export and import printers, users and history, with
+  access codes re-encrypted under a passphrase (host moves, `APP_SECRET` rotation). Settings →
+  Backup (admins): one JSON file encrypted under a passphrase (scrypt + AES-256-GCM), also
+  holding push subscriptions and their key; strict checks before a one-transaction restore,
+  safety copy of the database, everyone signed out (branch `feat/backup-restore`).
 - ☐ **Stronger login**: passkeys or TOTP; optional OIDC or reverse-proxy forward-auth
   (Authelia, Authentik).
 

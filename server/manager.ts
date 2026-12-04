@@ -99,6 +99,17 @@ class PrinterManager {
 
   shutdown() {
     for (const managed of this.printers.values()) this.close(managed);
+    this.printers.clear();
+  }
+
+  /**
+   * Reconnect every printer from the database after it was replaced
+   * underneath (backup restore). Call `shutdown` before replacing it, so open
+   * jobs flush their progress to the old rows, not to the restored ones.
+   */
+  reload() {
+    this.shutdown();
+    this.init();
   }
 
   private close({ connection, camera }: ManagedPrinter, options: { removed?: boolean } = {}) {
