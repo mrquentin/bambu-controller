@@ -376,6 +376,8 @@ export const en = {
   'files.moveSomeToLibrary': { one: 'Move {count} to library', other: 'Move {count} to library' },
   'files.nothingMovable': 'Only print files and timelapse videos can be moved to the library',
   'files.movingMany': 'Moving {done} / {total}…',
+  'files.transferred': '{done} of {size}',
+  'files.movingPercent': 'Moving… {percent}%',
   'files.deleting': 'Deleting {done} / {total}…',
   'files.movedMany': { one: '{count} file moved to the library', other: '{count} files moved to the library' },
   'files.deletedMany': { one: '{count} file deleted', other: '{count} files deleted' },

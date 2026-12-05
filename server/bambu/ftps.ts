@@ -4,6 +4,11 @@ import { MAX_PATH_LENGTH } from '../../shared/forms.ts';
 import { HttpError } from '../http-error.ts';
 import { printerTlsOptions, type PrinterEndpoint } from './tls.ts';
 
+/** One connection for several operations (PrinterFtps.session). */
+export interface FtpsSession {
+  client(): Promise<Client>;
+}
+
 /**
  * Printer storage (SD card / internal storage) over implicit FTPS on port 990,
  * user "bblp", password = access code. Printers accept very few concurrent
@@ -51,6 +56,34 @@ export class PrinterFtps {
         return await op(client);
       } finally {
         client.close();
+      }
+    });
+    this.queue = task.catch(() => {});
+    return task.catch((err) => {
+      throw ftpsError(err);
+    });
+  }
+
+  /**
+   * Several operations on one connection, so one TLS handshake and login
+   * instead of one per operation (moving many files to the library). It
+   * waits its turn in the queue like the others; `client()` reconnects if a
+   * failure closed the connection in between.
+   */
+  session<T>(op: (session: FtpsSession) => Promise<T>): Promise<T> {
+    const task = this.queue.then(async () => {
+      let current: Client | null = null;
+      const client = async () => {
+        if (!current || current.closed) {
+          current?.close();
+          current = await this.connect();
+        }
+        return current;
+      };
+      try {
+        return await op({ client });
+      } finally {
+        (current as Client | null)?.close();
       }
     });
     this.queue = task.catch(() => {});
@@ -208,7 +241,7 @@ export class PrinterFtps {
  * FTP 550 means "not found" only when reading a file; it also covers
  * permission problems, so writes report it as a 502 with the printer's text.
  */
-function ftpsError(err: unknown, { reading = false } = {}): Error {
+export function ftpsError(err: unknown, { reading = false } = {}): Error {
   if ((err as { statusCode?: number }).statusCode) return err as Error;
   const notFound = reading && (err as { code?: number }).code === 550;
   return new HttpError(notFound ? 404 : 502, `FTPS: ${(err as Error).message}`);

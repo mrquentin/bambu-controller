@@ -373,6 +373,8 @@ export const fr: Messages = {
   'files.moveSomeToLibrary': { one: 'Déplacer {count} vers la bibliothèque', other: 'Déplacer {count} vers la bibliothèque' },
   'files.nothingMovable': 'Seuls les fichiers d’impression et les vidéos timelapse peuvent aller dans la bibliothèque',
   'files.movingMany': 'Déplacement {done} / {total}…',
+  'files.transferred': '{done} sur {size}',
+  'files.movingPercent': 'Déplacement… {percent} %',
   'files.deleting': 'Suppression {done} / {total}…',
   'files.movedMany': { one: '{count} fichier déplacé vers la bibliothèque', other: '{count} fichiers déplacés vers la bibliothèque' },
   'files.deletedMany': { one: '{count} fichier supprimé', other: '{count} fichiers supprimés' },

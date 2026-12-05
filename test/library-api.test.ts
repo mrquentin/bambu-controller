@@ -309,4 +309,47 @@ describe('library', () => {
     assert.ok(rows.every((r) => r.timelapse === null));
     assert.equal((await call('operator', 'DELETE', `/api/library?path=${q('/prints')}`)).statusCode, 400);
   });
+  it('moves several files in one request, on one printer connection, and reports each', async () => {
+    files.set('/cache/Part A.gcode.3mf', sample);
+    files.set('/cache/Part B.3mf', sample);
+    files.set('/timelapse/video_2026-03-02_09-00-00.mp4', video);
+    files.set('/timelapse/thumbnail/video_2026-03-02_09-00-00.jpg', Buffer.from('jpeg'));
+    let connections = 0;
+    const count = () => void connections++;
+    ftpServer.on('secureConnection', count);
+    let res;
+    try {
+      res = await call('operator', 'POST', `${base()}/files/move`, {
+        paths: ['/cache/Part A.gcode.3mf', '/cache/Part B.3mf', '/timelapse/video_2026-03-02_09-00-00.mp4', '/cache/Gone.3mf', '/log/system.log', '/cache/Part B.3mf'],
+      });
+    } finally {
+      ftpServer.off('secureConnection', count);
+    }
+    assert.equal(res.statusCode, 200, res.body);
+    assert.equal(connections, 1);
+    assert.deepEqual(res.json().moved, [
+      { from: '/cache/Part A.gcode.3mf', to: '/prints/Part A.gcode.3mf' },
+      { from: '/cache/Part B.3mf', to: '/prints/Part B.3mf' },
+      { from: '/timelapse/video_2026-03-02_09-00-00.mp4', to: '/timelapses/Garage X1C/video_2026-03-02_09-00-00.mp4' },
+    ]);
+    assert.deepEqual(
+      res.json().failed.map((f: { from: string; status: number }) => [f.from, f.status]),
+      [
+        ['/log/system.log', 400],
+        ['/cache/Gone.3mf', 404],
+      ],
+    );
+    for (const gone of ['/cache/Part A.gcode.3mf', '/cache/Part B.3mf', '/timelapse/video_2026-03-02_09-00-00.mp4', '/timelapse/thumbnail/video_2026-03-02_09-00-00.jpg']) {
+      assert.equal(files.has(gone), false, gone);
+    }
+    assert.deepEqual(fs.readFileSync(onDisk('/timelapses/Garage X1C/video_2026-03-02_09-00-00.mp4')), video);
+    assert.ok(fs.existsSync(onDisk('/timelapses/Garage X1C/video_2026-03-02_09-00-00.mp4.jpg')));
+    assert.equal(files.has('/log/system.log'), true);
+
+    // Nothing in progress any more; viewers can read it, only operators move.
+    assert.deepEqual((await call('viewer', 'GET', `${base()}/files/move/progress`)).json(), { total: 0, done: 0, current: null, bytes: 0, size: 0 });
+    assert.equal((await call('viewer', 'POST', `${base()}/files/move`, { paths: ['/cache/Cube.gcode.3mf'] })).statusCode, 403);
+    assert.equal((await call('operator', 'POST', `${base()}/files/move`, { path: '/a.3mf', paths: ['/b.3mf'] })).statusCode, 400);
+    assert.equal((await call('operator', 'POST', `${base()}/files/move`, { paths: [] })).statusCode, 400);
+  });
 });

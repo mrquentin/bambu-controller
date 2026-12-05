@@ -1,6 +1,5 @@
 <script lang="ts">
   import type { RemoteFile } from '../../../shared/api.ts';
-  import type { LibraryMoveResult } from '../../../shared/api.ts';
   import { LIBRARY_PRINTS, LIBRARY_TIMELAPSES, PROJECT_FILE, joinPath, mediaOf, movableToLibrary } from '../../../shared/files.ts';
   import { api } from '../lib/api';
   import { formatBytes } from '../lib/bambu';
@@ -9,6 +8,7 @@
   import { confirmAction } from '../lib/confirm.svelte';
   import { can } from '../lib/session.svelte';
   import { Selection, rowClickSelects } from '../lib/selection.svelte';
+  import { moveToLibrary as moveFilesToLibrary } from '../lib/library-move';
   import MediaViewer from './MediaViewer.svelte';
   import PrintDialog from './PrintDialog.svelte';
 
@@ -41,7 +41,9 @@
   const selectedFiles = $derived(selectable.filter((name) => selection.has(name)));
   const movable = $derived(library ? [] : selectedFiles.filter((name) => movableToLibrary(joinPath(path, name))));
   /** A bulk action in progress: what it does and how far it got. */
-  let bulk = $state<{ label: 'files.movingMany' | 'files.deleting'; done: number; total: number } | null>(null);
+  let bulk = $state<{ label: 'files.movingMany' | 'files.deleting'; done: number; total: number; current?: string | null; bytes?: number; size?: number } | null>(
+    null,
+  );
 
   function rowClick(event: MouseEvent, f: RemoteFile) {
     if (f.isDirectory || !rowClickSelects(event)) return;
@@ -93,23 +95,25 @@
     else loadSeq++;
   }
 
-  /** Move the selected print files and timelapses to the library, one after the other. */
+  /** Move the selected print files and timelapses to the library: one request, one printer connection. */
   async function moveSelected() {
     const names = [...movable];
-    let moved = 0;
-    const failures: string[] = [];
     bulk = { label: 'files.movingMany', done: 0, total: names.length };
-    for (const name of names) {
-      try {
-        await api<LibraryMoveResult>(`/api/printers/${printerId}/files/move`, { body: { path: joinPath(path, name) } });
-        moved += 1;
-      } catch (err) {
-        failures.push(`${name}: ${(err as Error).message}`);
-      }
-      bulk = { ...bulk, done: bulk.done + 1 };
+    try {
+      const result = await moveFilesToLibrary(
+        printerId,
+        names.map((name) => joinPath(path, name)),
+        (p) => (bulk = { label: 'files.movingMany', ...p }),
+      );
+      bulk = null;
+      finish(
+        result.moved.length ? t('files.movedMany', { count: result.moved.length }) : null,
+        result.failed.map((f) => `${f.from.split('/').pop()}: ${f.error}`),
+      );
+    } catch (err) {
+      bulk = null;
+      finish(null, [(err as Error).message]);
     }
-    bulk = null;
-    finish(moved ? t('files.movedMany', { count: moved }) : null, failures);
   }
 
   async function deleteSelected() {
@@ -235,7 +239,13 @@
     <div class="row listbar">
       <input class="search" type="search" placeholder={t('files.search')} aria-label={t('files.search')} bind:value={filter} />
       {#if bulk}
-        <span class="small">{t(bulk.label, { done: bulk.done, total: bulk.total })}</span>
+        <span class="small">{t(bulk.label, { done: Math.min(bulk.done + (bulk.current ? 1 : 0), bulk.total), total: bulk.total })}</span>
+        {#if bulk.current && bulk.size}
+          <span class="muted small ellipsis" title={bulk.current}>
+            {bulk.current.split('/').pop()} · {t('files.transferred', { done: formatBytes(bulk.bytes ?? 0), size: formatBytes(bulk.size) })}
+          </span>
+          <progress max={bulk.size} value={bulk.bytes ?? 0}></progress>
+        {/if}
       {:else if selection.size}
         <span class="small"><b>{t('files.selected', { count: selectedFiles.length })}</b></span>
         {#if can('operator') && !library}
@@ -352,6 +362,15 @@
   }
   .search {
     width: min(240px, 100%);
+  }
+  .listbar progress {
+    width: 120px;
+  }
+  .ellipsis {
+    max-width: 220px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   th.check,
   td.check {
