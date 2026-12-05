@@ -725,8 +725,26 @@ export interface LibraryUsage {
   folders: { path: string; files: number; bytes: number; freeBytes: number | null; totalBytes: number | null }[];
 }
 
-/** Moving a file from a printer to the library. */
+/** Moving a file from a printer to the library (`{ path }`). */
 export interface LibraryMoveResult {
   /** Where it was saved in the library. */
   path: string;
+}
+
+/** Moving several files at once (`{ paths }`): what was moved where, and what failed and why. */
+export interface LibraryMoveManyResult {
+  moved: { from: string; to: string }[];
+  /** `status`: the HTTP status the error would have on its own (404 gone, 409 being printed…). */
+  failed: { from: string; error: string; status: number }[];
+}
+
+/** A move to the library in progress on a printer (polled while it runs). */
+export interface LibraryMoveProgress {
+  /** Files in the batch, and how many are done (moved or failed). */
+  total: number;
+  done: number;
+  /** The file being copied, its bytes so far and its size. */
+  current: string | null;
+  bytes: number;
+  size: number;
 }

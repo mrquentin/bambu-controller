@@ -100,7 +100,8 @@ Commands (`action`, then its fields): `refresh`, `pause`, `resume`, `stop`,
 | GET | `/api/v1/printers/:id/files/download?path=…` | viewer | Download a file |
 | POST | `/api/v1/printers/:id/files/upload` | operator | Upload a `.3mf` / `.gcode` (`multipart/form-data`) |
 | DELETE | `/api/v1/printers/:id/files?path=…` | operator | Delete a file |
-| POST | `/api/v1/printers/:id/files/move` | operator | Move a print file or a `/timelapse` video to the library (`{ path }` → `{ path }` in the library) |
+| POST | `/api/v1/printers/:id/files/move` | operator | Move a print file or a `/timelapse` video to the library (`{ path }` → `{ path }` in the library), or up to 500 at once on one printer connection (`{ paths }` → `LibraryMoveManyResult`: what moved where, and what failed with its status) |
+| GET | `/api/v1/printers/:id/files/move/progress` | viewer | The move in progress on this printer: files done of total, the current file's bytes and size (`LibraryMoveProgress`; `total: 0` when idle) |
 | POST | `/api/v1/printers/:id/print` | operator | Start a print from a `.3mf` on the printer, or from the library with `source: "library"` (sent to the printer's root first) (`PrintRequest`) |
 | GET | `/api/v1/printers/:id/files/project?path=…` | viewer | Print preview of a sliced `.3mf`: plates, estimates, filaments, the printer's trays (`ProjectPreview`); `&source=library` for a library file |
 | GET | `/api/v1/printers/:id/files/project/thumbnail?path=…&plate=N` | viewer | A plate's thumbnail (PNG); `&source=library` for a library file |

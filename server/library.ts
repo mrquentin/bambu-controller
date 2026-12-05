@@ -2,10 +2,11 @@ import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import { finished, pipeline } from 'node:stream/promises';
-import type { JobStatus, LibraryTimelapse, LibraryUsage, RemoteFile } from '../shared/api.ts';
+import type { JobStatus, LibraryMoveManyResult, LibraryMoveProgress, LibraryTimelapse, LibraryUsage, RemoteFile } from '../shared/api.ts';
 import { LIBRARY_LINK, LIBRARY_PRINTS, LIBRARY_TIMELAPSES, PRINTER_TIMELAPSES, joinPath, mediaOf, movableToLibrary } from '../shared/files.ts';
 import { jobActive } from '../shared/printer.ts';
-import { safeRemotePath } from './bambu/ftps.ts';
+import type { Client } from 'basic-ftp';
+import { ftpsError, safeRemotePath } from './bambu/ftps.ts';
 import { candidatePaths, type JobFileStore } from './bambu/job-objects.ts';
 import { ProjectCache } from './bambu/project.ts';
 import { config } from './config.ts';
@@ -159,18 +160,26 @@ async function freeName(dir: string, name: string): Promise<string> {
   }
 }
 
+/** A file's size on the printer, or null when there is none (FTP 550). */
+async function remoteSize(client: Client, remote: string): Promise<number | null> {
+  try {
+    return await client.size(remote);
+  } catch (err) {
+    if ((err as { code?: number }).code === 550) return null;
+    throw err;
+  }
+}
+
 /** Download a printer file into `dir` as `name` (through a `.part` file, then renamed). */
-async function download(p: ManagedPrinter, remote: string, dir: string, name: string, expectedSize: number | null) {
+async function download(client: Client, remote: string, dir: string, name: string, expectedSize: number) {
   const target = path.join(dir, name);
   const partial = `${target}${PARTIAL}`;
   try {
     const out = fs.createWriteStream(partial, { flags: 'wx' });
-    await p.ftps.download(remote, out).finally(() => out.end());
+    await client.downloadTo(out, remote).finally(() => out.end());
     await finished(out);
     const { size } = await fsp.stat(partial);
-    if (expectedSize !== null && size !== expectedSize) {
-      throw new HttpError(502, `The copy of ${remote} is incomplete (${size} of ${expectedSize} bytes)`);
-    }
+    if (size !== expectedSize) throw new HttpError(502, `The copy of ${remote} is incomplete (${size} of ${expectedSize} bytes)`);
     await fsp.rename(partial, target);
   } catch (err) {
     await fsp.rm(partial, { force: true });
@@ -178,20 +187,72 @@ async function download(p: ManagedPrinter, remote: string, dir: string, name: st
   }
 }
 
+/** Moves in progress, per printer (one at a time: they share the printer's connection queue). */
+const progress = new Map<number, LibraryMoveProgress>();
+
+export const moveProgress = (printerId: number): LibraryMoveProgress | null => progress.get(printerId) ?? null;
+
 /**
- * Move a printer file to the library: copy it, check its size, then delete
+ * Move printer files to the library: copy each, check its size, then delete
  * it from the printer. Print files go to /prints, timelapses to
- * /timelapses/<printer name> (with their thumbnail), still linked to their job.
+ * /timelapses/<printer name> (with their thumbnail), still linked to their
+ * job. All on one FTPS connection: a handshake per file would cost more than
+ * the transfer of a small project. A file that fails is reported and left on
+ * the printer; the others still move.
  */
-export async function moveToLibrary(p: ManagedPrinter, input: unknown): Promise<string> {
-  const remote = safeRemotePath(input);
-  if (!movableToLibrary(remote)) throw new HttpError(400, 'Only print files (.3mf, .gcode) and timelapse videos can be moved to the library');
-  // Candidates are guessed from the job's name: refuse any of them while a job runs.
-  if (jobActive(p.connection.state.gcode_state) && candidatePaths(p.connection.state).includes(remote)) {
-    throw new HttpError(409, `${remote} is being printed: move it once the print ends`);
+export async function moveManyToLibrary(p: ManagedPrinter, inputs: unknown[]): Promise<LibraryMoveManyResult> {
+  const result: LibraryMoveManyResult = { moved: [], failed: [] };
+  const todo: string[] = [];
+  for (const input of inputs) {
+    let remote: string;
+    try {
+      remote = safeRemotePath(input);
+    } catch {
+      result.failed.push({ from: String(input), error: 'Invalid path', status: 400 });
+      continue;
+    }
+    if (todo.includes(remote)) continue;
+    if (!movableToLibrary(remote)) {
+      result.failed.push({ from: remote, error: 'Only print files (.3mf, .gcode) and timelapse videos can be moved to the library', status: 400 });
+    } else if (jobActive(p.connection.state.gcode_state) && candidatePaths(p.connection.state).includes(remote)) {
+      // Candidates are guessed from the job's name: refuse any of them while a job runs.
+      result.failed.push({ from: remote, error: `${remote} is being printed: move it once the print ends`, status: 409 });
+    } else {
+      todo.push(remote);
+    }
   }
-  const found = await p.ftps.firstExisting([remote]);
-  if (!found) throw new HttpError(404, `${remote} not found on the printer`);
+  if (!todo.length) return result;
+
+  const id = p.connection.row.id;
+  const state: LibraryMoveProgress = { total: todo.length, done: 0, current: null, bytes: 0, size: 0 };
+  progress.set(id, state);
+  let timelapses = false;
+  try {
+    await p.ftps.session(async (session) => {
+      for (const remote of todo) {
+        try {
+          const to = await moveOne(p, await session.client(), remote, state);
+          result.moved.push({ from: remote, to });
+          if (to.startsWith(`${LIBRARY_TIMELAPSES}/`)) timelapses = true;
+        } catch (err) {
+          const error = (err instanceof HttpError ? err : ftpsError(err, { reading: true })) as HttpError;
+          result.failed.push({ from: remote, error: error.message, status: error.statusCode ?? 502 });
+        }
+        state.done += 1;
+      }
+    });
+  } finally {
+    if (progress.get(id) === state) progress.delete(id);
+    if (timelapses) forgetTimelapses(id);
+  }
+  return result;
+}
+
+/** Move one file on an open connection; returns its library path. */
+async function moveOne(p: ManagedPrinter, client: Client, remote: string, state: LibraryMoveProgress): Promise<string> {
+  const size = await remoteSize(client, remote);
+  if (size === null) throw new HttpError(404, `${remote} not found on the printer`);
+  Object.assign(state, { current: remote, bytes: 0, size });
 
   const name = remote.split('/').pop()!;
   const isTimelapse = remote.startsWith(`${PRINTER_TIMELAPSES}/`) && !/\.(3mf|gcode)$/i.test(remote);
@@ -203,25 +264,43 @@ export async function moveToLibrary(p: ManagedPrinter, input: unknown): Promise<
     throw new HttpError(500, `Cannot write to the library folder ${folder}: ${(err as Error).message}`);
   }
   const saved = await freeName(dir, name);
-  await download(p, remote, dir, saved, found.size);
+  client.trackProgress((info) => {
+    if (info.type === 'download') state.bytes = info.bytes;
+  });
+  try {
+    await download(client, remote, dir, saved, size);
+  } finally {
+    client.trackProgress();
+  }
   const libraryPath = joinPath(folder, saved);
 
   if (isTimelapse) {
     // X1 series: /timelapse/thumbnail/<video name without extension>.jpg
     const thumb = `${PRINTER_TIMELAPSES}/thumbnail/${name.replace(/\.[^.]+$/, '')}.jpg`;
-    const hasThumb = await p.ftps.firstExisting([thumb]).catch(() => null);
-    if (hasThumb) {
-      await download(p, thumb, dir, `${saved}.jpg`, hasThumb.size).catch((err) => log.warn({ err, thumb }, 'timelapse thumbnail not copied'));
-      await p.ftps.remove(thumb).catch(() => {});
+    try {
+      const thumbSize = await remoteSize(client, thumb);
+      if (thumbSize !== null) {
+        await download(client, thumb, dir, `${saved}.jpg`, thumbSize);
+        await client.remove(thumb);
+      }
+    } catch (err) {
+      // The video matters, its thumbnail doesn't: keep going (and keep the printer's copy).
+      log.warn({ err, thumb }, 'timelapse thumbnail not moved');
     }
-    const id = p.connection.row.id;
-    await db.run('UPDATE print_jobs SET timelapse = ? WHERE printer_id = ? AND timelapse = ?', `${LIBRARY_LINK}${libraryPath}`, id, remote);
+    await db.run('UPDATE print_jobs SET timelapse = ? WHERE printer_id = ? AND timelapse = ?', `${LIBRARY_LINK}${libraryPath}`, p.connection.row.id, remote);
   }
 
-  await p.ftps.remove(remote);
+  // A failure from here on leaves the file in both places, never in neither.
+  await (client.closed ? Promise.reject(new Error('connection lost')) : client.remove(remote));
   p.projects.forget(remote);
-  if (isTimelapse) forgetTimelapses(p.connection.row.id);
   return libraryPath;
+}
+
+/** Move one printer file to the library (see moveManyToLibrary); throws its error. */
+export async function moveToLibrary(p: ManagedPrinter, input: unknown): Promise<string> {
+  const { moved, failed } = await moveManyToLibrary(p, [input]);
+  if (moved.length) return moved[0].to;
+  throw new HttpError(failed[0]?.status ?? 502, failed[0]?.error ?? 'Not moved');
 }
 
 /** Delete a library file (and a timelapse's thumbnail and job link). */

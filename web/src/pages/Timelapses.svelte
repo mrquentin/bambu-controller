@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import type { LibraryMoveResult, LibraryTimelapse, PrinterSummary, Timelapse } from '../../../shared/api.ts';
+  import type { LibraryTimelapse, PrinterSummary, Timelapse } from '../../../shared/api.ts';
   import { printerPage } from '../../../shared/pages.ts';
   import { api } from '../lib/api';
   import { formatBytes } from '../lib/bambu';
@@ -11,6 +11,7 @@
   import { toast, toastError } from '../lib/toast.svelte';
   import Icon from '../components/Icon.svelte';
   import MediaViewer from '../components/MediaViewer.svelte';
+  import { moveToLibrary as moveFilesToLibrary } from '../lib/library-move';
 
   /**
    * Every printer's timelapses, each with the print it was recorded for: those
@@ -39,6 +40,8 @@
   let viewer = $state<{ printerId: number | null; dir: string; items: string[]; index: number } | null>(null);
   /** Printer videos being moved to the library. */
   let moving = $state(new Set<string>());
+  /** Percent copied of each video being moved, while the printer reports it. */
+  let movePercent = $state<Record<string, number>>({});
 
   const thumbnailUrl = (item: Item) =>
     item.printerId === null
@@ -146,8 +149,11 @@
     const key = itemKey(item);
     moving = new Set(moving).add(key);
     try {
-      const moved = await api<LibraryMoveResult>(`/api/printers/${section.printerId}/files/move`, { body: { path: item.video.path } });
-      toast(t('files.moved', { path: moved.path }), 'success');
+      const result = await moveFilesToLibrary(section.printerId, [item.video.path], (p) => {
+        if (p.current === item.video.path && p.size) movePercent = { ...movePercent, [key]: Math.floor((p.bytes / p.size) * 100) };
+      });
+      if (result.failed.length) throw new Error(result.failed[0].error);
+      toast(t('files.moved', { path: result.moved[0].to }), 'success');
       section.videos = (section.videos ?? []).filter((v) => v.path !== item.video.path);
       await loadLibrary();
     } catch (err) {
@@ -155,6 +161,7 @@
     } finally {
       moving.delete(key);
       moving = new Set(moving);
+      delete movePercent[key];
     }
   }
 </script>
@@ -190,7 +197,7 @@
         {#if !inLibrary && section && can('operator')}
           {@const busy = moving.has(itemKey(item))}
           <button class="small" onclick={() => moveToLibrary(section, item)} disabled={busy || !section.online} title={t('files.moveToLibraryHint')}>
-            {busy ? t('files.moving') : t('files.moveToLibrary')}
+            {busy ? (movePercent[itemKey(item)] !== undefined ? t('files.movingPercent', { percent: movePercent[itemKey(item)] }) : t('files.moving')) : t('files.moveToLibrary')}
           </button>
         {/if}
         <a class="btn small" href={downloadUrl(item)} title={t('common.download')} aria-label={t('common.download')}>⬇</a>

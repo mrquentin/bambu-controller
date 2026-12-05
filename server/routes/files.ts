@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { PassThrough } from 'node:stream';
 import type { FastifyInstance } from 'fastify';
-import type { LibraryMoveResult, ProjectPreview, RemoteFile, Timelapse } from '../../shared/api.ts';
+import type { LibraryMoveManyResult, LibraryMoveProgress, LibraryMoveResult, ProjectPreview, RemoteFile, Timelapse } from '../../shared/api.ts';
 import { PROJECT_FILE, UPLOADABLE, joinPath } from '../../shared/files.ts';
 import { MAX_PATH_LENGTH, PLATE, type PrintRequest } from '../../shared/forms.ts';
 import * as cmd from '../bambu/commands.ts';
@@ -10,7 +10,7 @@ import { modelFromCode, printUrlFor } from '../bambu/models.ts';
 import { audit } from '../audit.ts';
 import { getSetting } from '../settings.ts';
 import { HttpError } from '../http-error.ts';
-import { libraryFile, libraryProjects, moveToLibrary } from '../library.ts';
+import { libraryFile, libraryProjects, moveManyToLibrary, moveProgress, moveToLibrary } from '../library.ts';
 import { jobUsage } from '../manager.ts';
 import { printerTrays } from '../spools.ts';
 import { forgetTimelapses, printerTimelapses, THUMBNAIL_PATH, timelapseThumbnail } from '../timelapses.ts';
@@ -78,11 +78,22 @@ interface PrintRoute extends PrinterRoute {
   Body: PrintRequest;
 }
 
+/** One file (`path`, answered with its library path) or several (`paths`, answered file by file). */
 const moveBody = {
   type: 'object',
-  required: ['path'],
   additionalProperties: false,
-  properties: { path: { type: 'string', maxLength: MAX_PATH_LENGTH, errorMessage: 'Invalid path' } },
+  oneOf: [{ required: ['path'] }, { required: ['paths'] }],
+  errorMessage: { oneOf: 'Give either path or paths' },
+  properties: {
+    path: { type: 'string', maxLength: MAX_PATH_LENGTH, errorMessage: 'Invalid path' },
+    paths: {
+      type: 'array',
+      minItems: 1,
+      maxItems: 500,
+      items: { type: 'string', maxLength: MAX_PATH_LENGTH },
+      errorMessage: 'paths must list 1 to 500 paths',
+    },
+  },
 };
 
 export const MAX_UPLOAD_BYTES = 1024 * 1024 * 1024;
@@ -175,18 +186,36 @@ export async function fileRoutes(app: FastifyInstance) {
   app.post(
     '/api/printers/:id/files/move',
     { schema: { params: idParams, body: moveBody } },
-    withPrinter<PrinterRoute & { Body: { path: string } }>(async (p, request): Promise<LibraryMoveResult> => {
-      const from = safeRemotePath(request.body.path);
-      const detail = { printer: p.connection.row.id, path: from };
-      try {
-        const path = await moveToLibrary(p, from);
-        await audit(request, { action: 'file.move_to_library', detail: { ...detail, to: path } });
-        return { path };
-      } catch (err) {
-        await audit(request, { action: 'file.move_to_library', outcome: 'failure', detail });
-        throw err;
-      }
-    }),
+    withPrinter<PrinterRoute & { Body: { path?: string; paths?: string[] } }>(
+      async (p, request): Promise<LibraryMoveResult | LibraryMoveManyResult> => {
+        const printer = p.connection.row.id;
+        if (request.body.paths) {
+          const result = await moveManyToLibrary(p, request.body.paths);
+          await audit(request, {
+            action: 'file.move_to_library',
+            outcome: result.moved.length ? 'success' : 'failure',
+            detail: { printer, moved: result.moved, failed: result.failed.map(({ from, error }) => ({ from, error })) },
+          });
+          return result;
+        }
+        const from = safeRemotePath(request.body.path);
+        try {
+          const path = await moveToLibrary(p, from);
+          await audit(request, { action: 'file.move_to_library', detail: { printer, path: from, to: path } });
+          return { path };
+        } catch (err) {
+          await audit(request, { action: 'file.move_to_library', outcome: 'failure', detail: { printer, path: from } });
+          throw err;
+        }
+      },
+    ),
+  );
+
+  // How far a move to the library has got (the UI polls it while its request runs).
+  app.get(
+    '/api/printers/:id/files/move/progress',
+    { schema: { params: idParams } },
+    withPrinter(async (p): Promise<LibraryMoveProgress> => moveProgress(p.connection.row.id) ?? { total: 0, done: 0, current: null, bytes: 0, size: 0 }),
   );
 
   // Print preview: plates, estimates, filaments, and what the printer has loaded.
