@@ -33,10 +33,11 @@ updates:
       - dependency-name: '@types/node'
         update-types: [version-update:semver-major]
 
-  # / : the app's base image. /.github/trivy : the Trivy scanner image the
-  # CI and release workflows run (digest-pinned FROM line, read by the workflows).
+  # / : the app's base image. /.github/trivy and /.github/gitleaks : the
+  # scanner images the CI and release workflows run (digest-pinned FROM lines,
+  # read by the workflows).
   - package-ecosystem: docker
-    directories: ['/', '/.github/trivy']
+    directories: ['/', '/.github/trivy', '/.github/gitleaks']
     multi-ecosystem-group: weekly
     patterns: ['*']
     cooldown:
