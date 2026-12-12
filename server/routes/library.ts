@@ -10,6 +10,7 @@ import { manager } from '../manager.ts';
 import { remotePathQuery, type RemotePathQuery } from '../validation.ts';
 import { attachmentHeader, safeFileName, tooLarge } from './files.ts';
 import { openRange, parseRange, resolveRange, transcoder } from './media.ts';
+import { trackStream } from '../streams.ts';
 
 const pathSchema = { schema: { querystring: remotePathQuery } };
 type PathRoute = { Querystring: RemotePathQuery };
@@ -70,6 +71,7 @@ export async function libraryRoutes(app: FastifyInstance) {
 
     reply.hijack();
     const res = reply.raw;
+    res.on('close', trackStream(request, () => res.destroy()));
     if (media.transcoded) {
       // Same as the printer's: AVI / MKV become fragmented MP4, without seeking.
       const ff = transcoder(file);

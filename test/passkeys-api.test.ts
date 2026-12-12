@@ -296,9 +296,19 @@ describe('removing passkeys', () => {
     assert.equal((await call('alice', 'PUT', `/api/auth/passkeys/${list[0]!.id}`, { name: 'Old phone' })).statusCode, 200);
     assert.equal((await call('alice', 'PUT', `/api/auth/passkeys/${list[0]!.id}`, { name: '   ' })).statusCode, 400);
 
+    // Another session, which may have been signed in with a passkey being removed.
+    const alice = (await db.get<{ id: number }>("SELECT id FROM users WHERE username = 'alice'"))!;
+    await db.run(
+      `INSERT INTO sessions (token_hash, user_id, expires_at, created_at, last_seen_at, method) VALUES ('other-alice', ?, ?, 0, ?, 'passkey')`,
+      alice.id,
+      Date.now() + 3_600_000,
+      Date.now(),
+    );
     for (const p of list) {
       assert.equal((await call('alice', 'DELETE', `/api/auth/passkeys/${p.id}`, { password: PASSWORD })).statusCode, 200);
     }
+    // The session that removed them stays, the others are signed out.
+    assert.equal((await db.get<{ n: number }>("SELECT COUNT(*) AS n FROM sessions WHERE token_hash = 'other-alice'"))!.n, 0);
     const s = await status('alice');
     assert.equal(s.passkeys, 0);
     assert.equal(s.recoveryCodesLeft, 0);

@@ -149,6 +149,36 @@ describe('API', () => {
     assert.equal(last, 429);
   });
 
+  it('checks no more passwords at once than the lockout allows (parallel guesses)', async () => {
+    const results = await Promise.all(
+      Array.from({ length: 20 }, (_, i) =>
+        app.inject({
+          method: 'POST',
+          url: '/api/auth/login',
+          headers: json,
+          payload: { username: 'burst-victim', password: `guess-${i}` },
+          remoteAddress: `10.1.0.${i + 1}`,
+        }),
+      ),
+    );
+    const checked = results.filter((r) => r.statusCode === 401).length;
+    assert.ok(checked <= 5, `${checked} passwords checked`);
+    assert.equal(results.filter((r) => r.statusCode === 429).length, 20 - checked);
+  });
+
+  it('applies the API checks to percent-encoded /api paths too', async () => {
+    // The router decodes the path: these reach /api routes and must get their rate limit, auth and CSRF checks.
+    const state = await app.inject({ method: 'GET', url: '/%61pi/auth/state' });
+    assert.equal(state.statusCode, 200);
+    assert.ok(state.headers['x-ratelimit-limit'], 'rate limited');
+    assert.equal(state.headers['cache-control'], 'no-store');
+    assert.equal((await app.inject({ method: 'GET', url: '/%61pi/printers', headers: { cookie } })).statusCode, 200);
+    assert.equal((await app.inject({ method: 'GET', url: '/%61pi/printers' })).statusCode, 401);
+    const forged = await app.inject({ method: 'POST', url: '/%61pi/auth/logout', headers: { cookie } });
+    assert.equal(forged.statusCode, 403);
+    assert.equal((await app.inject({ method: 'GET', url: '/api/printers', headers: { cookie } })).statusCode, 200);
+  });
+
   it('records security events in the audit log', async () => {
     const res = await app.inject({ method: 'GET', url: '/api/audit', headers: { cookie } });
     const actions = res.json().map((a: any) => `${a.action}:${a.outcome}`);

@@ -15,6 +15,9 @@ process.env.TRUST_PROXY = 'true';
 const { buildApp } = await import('../server/app.ts');
 const { config } = await import('../server/config.ts');
 const { resetProxyAuditThrottle, roleFromGroups } = await import('../server/proxy-auth.ts');
+const { createUser, findUser } = await import('../server/auth.ts');
+const { createApiToken } = await import('../server/api-tokens.ts');
+const { db } = await import('../server/db.ts');
 
 let app: FastifyInstance;
 const PASSWORD = 'Sup3r-Secret!';
@@ -112,14 +115,16 @@ describe('reverse-proxy sign-in', () => {
   });
 
   it('refuses names that are not valid usernames, or another account’s email', async () => {
-    assert.equal((await stateAs(PROXY, { 'remote-user': 'bad name!' })).user, null);
-    assert.equal((await stateAs(PROXY, { 'remote-user': 'dana@example.com' })).user, null);
+    assert.equal((await request(PROXY, { 'remote-user': 'bad name!' })).statusCode, 403);
+    assert.equal((await request(PROXY, { 'remote-user': 'dana@example.com' })).statusCode, 403);
     assert.ok(!(await users()).some((u) => u.username === 'bad name!' || u.username === 'dana@example.com'));
   });
 
   it('without auto-creation, only existing accounts sign in', async () => {
     config.proxyAuth = { ...base, autoCreate: false };
-    assert.equal((await stateAs(PROXY, { 'remote-user': 'erin' })).user, null);
+    assert.equal((await request(PROXY, { 'remote-user': 'erin' })).statusCode, 403);
+    // A session cookie sent along doesn't sign the refused user in as someone else.
+    assert.equal((await request(PROXY, { 'remote-user': 'erin', cookie: adminCookie })).statusCode, 403);
     assert.equal((await stateAs(PROXY, { 'remote-user': 'dana' })).user.username, 'dana');
     const entry = (await audit()).find((a) => a.action === 'auth.proxy_login' && a.username === 'erin')!;
     assert.equal(entry.outcome, 'failure');
@@ -137,9 +142,51 @@ describe('reverse-proxy sign-in', () => {
     assert.equal((await stateAs(PROXY, { 'remote-user': 'frank', 'remote-groups': 'printer-admins|family' })).user.role, 'admin');
     assert.equal((await stateAs(PROXY, { 'remote-user': 'frank', 'remote-groups': 'family' })).user.role, 'viewer');
     assert.equal((await users()).find((u) => u.username === 'frank')!.role, 'viewer');
-    assert.equal((await stateAs(PROXY, { 'remote-user': 'frank', 'remote-groups': 'other' })).user, null);
-    assert.equal((await stateAs(PROXY, { 'remote-user': 'frank' })).user, null);
+    assert.equal((await request(PROXY, { 'remote-user': 'frank', 'remote-groups': 'other' })).statusCode, 403);
+    assert.equal((await request(PROXY, { 'remote-user': 'frank' })).statusCode, 403);
+    // No fallback to a session cookie sent along.
+    assert.equal((await request(PROXY, { 'remote-user': 'frank', cookie: adminCookie })).statusCode, 403);
     assert.ok((await audit()).some((a) => a.action === 'user.role_change' && (a.detail as { source?: string }).source === 'proxy groups'));
+  });
+
+  it('removed from every group, a proxy-made account loses its tokens and sessions and can sign in no other way until the groups let it in', async () => {
+    config.proxyAuth = { ...base, groupsHeader: 'remote-groups', roleGroups: { admin: ['printer-admins'], operator: ['makers'], viewer: ['family'] } };
+    const inGroups = { 'remote-user': 'gina', 'remote-groups': 'makers' };
+    assert.equal((await stateAs(PROXY, inGroups)).user.role, 'operator');
+    const gina = (await findUser('gina'))!;
+    const { token } = await createApiToken(gina.id, 'script', 'operator', null);
+    await db.run(
+      `INSERT INTO sessions (token_hash, user_id, expires_at, created_at, last_seen_at, method) VALUES ('h-gina', ?, ?, 0, ?, 'password')`,
+      gina.id,
+      Date.now() + 3_600_000,
+      Date.now(),
+    );
+    const bearer = { authorization: `Bearer ${token}` };
+    assert.equal((await request('198.51.100.7', bearer)).statusCode, 200);
+
+    // Through the proxy, a token is refused as soon as the groups refuse its user...
+    assert.equal((await request(PROXY, { ...bearer, 'remote-user': 'gina', 'remote-groups': 'other' })).statusCode, 403);
+    // ...and the refusal took the account's tokens and sessions: they no longer work from anywhere.
+    assert.equal((await request('198.51.100.7', bearer)).statusCode, 401);
+    assert.equal((await db.get<{ n: number }>('SELECT COUNT(*) AS n FROM sessions WHERE user_id = ?', gina.id))!.n, 0);
+    assert.ok((await findUser('gina'))!.access_revoked_at !== null);
+    assert.ok((await audit()).some((a) => a.action === 'user.access_revoked' && a.username === 'gina'));
+
+    // Back in a group, the proxy lets it in again.
+    assert.equal((await stateAs(PROXY, inGroups)).user.username, 'gina');
+    assert.equal((await findUser('gina'))!.access_revoked_at, null);
+  });
+
+  it('groups never change the role of an account the proxy did not make, such as an invited one with the same name', async () => {
+    await createUser('hugo', PASSWORD, 'viewer');
+    config.proxyAuth = { ...base, groupsHeader: 'remote-groups', roleGroups: { admin: ['printer-admins'], operator: ['makers'], viewer: ['family'] } };
+    const state = await stateAs(PROXY, { 'remote-user': 'hugo', 'remote-groups': 'printer-admins' });
+    assert.equal(state.user.username, 'hugo');
+    assert.equal(state.user.role, 'viewer');
+    assert.equal((await findUser('hugo'))!.role, 'viewer');
+    // Refused by the groups: this request is refused, but the account isn't the proxy's to lock.
+    assert.equal((await request(PROXY, { 'remote-user': 'hugo', 'remote-groups': 'other' })).statusCode, 403);
+    assert.equal((await findUser('hugo'))!.access_revoked_at, null);
   });
 
   it('picks the highest role among the groups', () => {

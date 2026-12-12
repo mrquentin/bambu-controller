@@ -114,7 +114,7 @@ export async function userFromApiToken(token: string, ip: string): Promise<{ use
   }>(
     `SELECT t.id, t.name, t.role AS token_role, t.expires_at, t.last_used_at, t.last_used_ip,
             u.id AS user_id, u.username, u.role, u.email
-     FROM api_tokens t JOIN users u ON u.id = t.user_id WHERE t.token_hash = ?`,
+     FROM api_tokens t JOIN users u ON u.id = t.user_id WHERE t.token_hash = ? AND u.access_revoked_at IS NULL`,
     sha256(token),
   );
   if (!row) return null;

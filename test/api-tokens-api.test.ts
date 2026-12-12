@@ -202,6 +202,8 @@ describe('API tokens', () => {
       ['PUT', '/api/v1/users/1/role', { role: 'viewer' }],
       ['POST', '/api/v1/users/2/reset-link', undefined],
       ['POST', '/api/v1/account-links', { role: 'admin' }],
+      // A backup holds every account; a restore replaces them.
+      ['POST', '/api/v1/backup/export', { passphrase: 'a long enough passphrase' }],
     ];
     for (const [method, url, body] of SESSION_ONLY) {
       const res = await bearer(token, method, url, body);

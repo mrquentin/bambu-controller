@@ -8,6 +8,7 @@ import { idParams } from '../validation.ts';
 import { COMMANDS, type PrinterCommand } from '../../shared/commands.ts';
 import { HttpError } from '../http-error.ts';
 import { printerDetail, withPrinter, type PrinterRoute } from './shared.ts';
+import { trackStream } from '../streams.ts';
 
 /**
  * One `oneOf` branch per action of the command table, selected by the `action`
@@ -113,7 +114,9 @@ export async function controlRoutes(app: FastifyInstance) {
       send();
       p.connection.on('update', schedule);
       p.camera.on('status', schedule);
+      const untrack = trackStream(request, () => res.destroy());
       request.raw.on('close', () => {
+        untrack();
         clearInterval(heartbeat);
         if (pending) clearTimeout(pending);
         p.connection.off('update', schedule);

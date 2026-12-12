@@ -8,7 +8,12 @@ import { HttpError } from '../http-error.ts';
 
 /** Key derivation is deliberately slow and memory-hungry: few calls per minute. */
 const backupLimit = { rateLimit: { max: 5, timeWindow: '1 minute' } };
-const admin = { access: 'admin' as const };
+/**
+ * A backup holds every account (with their decrypted second factors) and a
+ * restore replaces them: like user administration, it needs a browser session,
+ * never an API token (docs/API.md).
+ */
+const admin = { access: 'admin' as const, sessionOnly: true };
 
 const PASSPHRASE_RULE = `The passphrase must be ${BACKUP.passphrase.minLength}–${BACKUP.passphrase.maxLength} characters`;
 

@@ -188,8 +188,10 @@ OIDC_2FA=local                                           # optional: local (defa
   password named after `OIDC_USERNAME_CLAIM` (default `preferred_username`); a name already
   used by an unlinked account is refused rather than taken over.
 - With `OIDC_GROUPS_CLAIM`, the role follows the groups at every sign-in (highest match wins;
-  from the ID token or the user info endpoint) and users in none of them are refused. The
-  last admin is never demoted.
+  from the ID token or the user info endpoint) and users in none of them are refused. A linked
+  account they refuse also loses its sessions and API tokens, and its password and passkeys stop
+  working, until the groups let it in again or an admin gives its access back (Settings → Users,
+  *Restore access*). The last admin is never demoted or locked out.
 - `OIDC_2FA=local`: after the provider, the app still asks for the account's own second factor
   (authenticator app or passkey) when it has one, and the admin's 2FA requirement applies.
   `OIDC_2FA=provider`: the provider's sign-in is trusted to include MFA; neither is asked.
@@ -221,10 +223,16 @@ AUTH_PROXY_VIEWER_GROUPS=family
   user).
 - The header names an account by its username. Unknown names are refused unless
   `AUTH_PROXY_AUTO_CREATE=true`, which creates the account without a password (an admin can
-  send it a reset link to add one). Existing accounts keep their role, unless groups are used.
-- With `AUTH_PROXY_GROUPS_HEADER`, the role follows the groups on every request (highest
-  match wins; groups separated by `,` or `|`), and users in none of the listed groups are
-  refused. The last admin is never demoted.
+  send it a reset link to add one). A refused request gets `403`: a session cookie sent along
+  doesn't sign it in instead.
+- With `AUTH_PROXY_GROUPS_HEADER`, users in none of the listed groups are refused, also with an
+  API token. For the accounts the proxy created, the role follows the groups on every request
+  (highest match wins; groups separated by `,` or `|`), and a refusal also removes the account's
+  sessions and API tokens and stops its password and passkeys until the groups let it in again
+  or an admin gives its access back (Settings → Users, *Restore access*). Accounts made another
+  way (by an admin, or an invitation) keep the role an admin gave them, so an invited user can't
+  pick a name that the proxy will later give an admin's groups. The last admin is never demoted
+  or locked out.
 - Sessions, sign-out and two-factor authentication are then the proxy's job: the account
   menu has no *Log out* for these requests. Password sign-in keeps working for direct access.
 - Misconfiguration (header without `AUTH_PROXY_TRUSTED`, an invalid address, `0.0.0.0/0`,
@@ -500,7 +508,7 @@ GitHub Release, then builds, scans, pushes and attests the image. Repository pol
 | `APP_SECRET_FILE` | — | path to a file holding `APP_SECRET` instead (Docker secrets, Infisical agent…); mutually exclusive with `APP_SECRET` |
 | `TLS_CERT_FILE` / `TLS_KEY_FILE` | — | serve HTTPS directly (enables secure cookies + HSTS) |
 | `COOKIE_SECURE` | `false` | set `true` when HTTPS is terminated by a reverse proxy |
-| `TRUST_PROXY` | `false` | set `true` behind a reverse proxy (correct client IPs) |
+| `TRUST_PROXY` | `false` | behind a reverse proxy (correct client IPs): `true` for one proxy, the number of proxies in front of the app (e.g. `2` for a CDN plus a proxy), or their addresses / CIDR ranges (`172.18.0.0/16`). Only that many `X-Forwarded-For` entries are believed, so clients can't pick their IP |
 | `SESSION_TTL_DAYS` / `SESSION_IDLE_HOURS` | `30` / `72` | absolute / idle session lifetime |
 | `RATE_LIMIT_PER_MINUTE` | `600` | API requests per minute per IP |
 | `ALLOW_PUBLIC_PRINTER_HOSTS` | `false` | allow printer addresses outside private/LAN ranges |

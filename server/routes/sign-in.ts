@@ -17,12 +17,16 @@ import {
 import { ACCOUNT } from '../../shared/forms.ts';
 import { audit } from '../audit.ts';
 import {
+  ACCESS_WITHDRAWN,
   clearLoginFailures,
   createSession,
   getUser,
   loginBlockedFor,
   loginTaken,
   recordLoginFailure,
+  restoreGroupAccess,
+  revokeGroupAccess,
+  SESSION_COOKIE,
   sessionSignedInAt,
   setRole,
   setSessionCookie,
@@ -255,6 +259,10 @@ export async function signInRoutes(app: FastifyInstance) {
       }
       const user = (await getUser(result.userId))!;
       clearLoginFailures(request.ip, PASSKEY_THROTTLE_NAME);
+      if (user.access_revoked_at !== null) {
+        await audit(request, { action: 'auth.login', outcome: 'blocked', username: user.username, detail: { method: 'passkey', reason: 'access withdrawn' } });
+        return reply.code(403).send({ error: ACCESS_WITHDRAWN });
+      }
       await startSession(request, reply, user.id, 'passkey');
       await audit(request, { action: 'auth.login', username: user.username, detail: { method: 'passkey', passkey: result.passkey.name } });
       return { ok: true };
@@ -340,7 +348,16 @@ export async function signInRoutes(app: FastifyInstance) {
 
       const s = config.oidc;
       const groupRole = s.groupsClaim ? roleFromGroups(profile.groups, s.roleGroups) : null;
-      if (s.groupsClaim && !groupRole) return fail('not-allowed', `in none of the OIDC_*_GROUPS (${profile.groups.join(', ').slice(0, 200)})`, profile.username);
+      if (s.groupsClaim && !groupRole) {
+        // A linked account the groups refuse loses its sessions and API tokens,
+        // and its password and passkeys stop working too, until they let it in again.
+        const refused = await identityUser(profile.subject);
+        const target = refused === null ? undefined : await getUser(refused);
+        if (target && (await revokeGroupAccess(target.id))) {
+          await audit(request, { action: 'user.access_revoked', username: target.username, detail: { target: target.username, source: 'OIDC groups' } });
+        }
+        return fail('not-allowed', `in none of the OIDC_*_GROUPS (${profile.groups.join(', ').slice(0, 200)})`, target?.username ?? profile.username);
+      }
 
       let userId = await identityUser(profile.subject);
       if (userId === null) {
@@ -352,6 +369,9 @@ export async function signInRoutes(app: FastifyInstance) {
       }
       await touchIdentity(profile.subject, profile.email);
       let user = (await getUser(userId))!;
+      if (user.access_revoked_at !== null && (await restoreGroupAccess(user.id))) {
+        await audit(request, { action: 'user.access_restored', username: user.username, detail: { target: user.username, source: 'OIDC groups' } });
+      }
 
       // With groups, the provider decides the role (the last admin is never demoted).
       if (groupRole && groupRole !== user.role && await setRole(user.id, groupRole)) {
@@ -517,7 +537,7 @@ export async function signInAccountRoutes(app: FastifyInstance) {
       }
       const removed = await deletePasskey(userId, id);
       if (!removed) return reply.code(404).send({ error: 'Passkey not found' });
-      await passkeyRemoved(userId);
+      await passkeyRemoved(userId, request.apiToken || request.proxyAuth ? undefined : request.cookies[SESSION_COOKIE]);
       await audit(request, { action: 'auth.passkey_remove', detail: { passkey: removed.name } });
       return { ok: true };
     },

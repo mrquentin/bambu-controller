@@ -861,6 +861,10 @@ export const fr: Messages = {
   'users.ssoBadge': 'SSO',
   'users.twoFactorMissing': '2FA manquante',
   'users.twoFactorMissingHint': 'La double authentification est exigée pour ce rôle : la configuration sera demandée à la prochaine connexion.',
+  'users.accessRevoked': 'Accès retiré',
+  'users.accessRevokedHint': 'Les groupes du fournisseur de connexion ont refusé ce compte : ses sessions et jetons d’API ont été supprimés, et il ne peut plus se connecter tant que les groupes ne l’acceptent pas à nouveau ou que vous ne lui rendez pas l’accès.',
+  'users.restoreAccess': 'Rendre l’accès',
+  'users.accessRestored': '{name} peut de nouveau se connecter',
   'link.resetSignIn': 'Mot de passe modifié. Connectez-vous avec, puis confirmez avec votre second facteur.',
 
   // Filament, costs, print preview, timelapses, navigation dock

@@ -20,7 +20,8 @@ Authorization: Bearer bc_…
   role and your account's **current** role: if an admin demotes you, your tokens lose those
   rights too. If your account is deleted, its tokens go with it.
 - **Session-only actions.** Tokens can't manage tokens, change your password or email, list or
-  revoke sessions, or manage users, invitations and reset links: those need a signed-in browser
+  revoke sessions, manage users, invitations and reset links, or export and restore backups:
+  those need a signed-in browser
   session. Such requests get `403`.
 - **No CSRF header needed.** Requests with a valid token don't need the `X-Requested-With`
   header that browser sessions must send. Request bodies must still be JSON
@@ -30,7 +31,8 @@ Authorization: Bearer bc_…
   ignored. After 10 invalid tokens from one IP within 15 minutes, every bearer request from that
   IP gets `429` for 15 minutes. The general limit (`RATE_LIMIT_PER_MINUTE`, 600 requests per
   minute per IP) applies too.
-- **Revoking.** Revoke a token in Settings → API tokens; it stops working immediately.
+- **Revoking.** Revoke a token in Settings → API tokens; it stops working immediately, and
+  streams it opened (live state, camera) end within 15 seconds.
   Administrators see every account's tokens there and can revoke any of them. Creating and
   revoking tokens, and refused requests, are in the security log, with the token's name.
 - Each token shows when and from which IP it was last used.

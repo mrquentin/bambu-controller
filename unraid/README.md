@@ -45,7 +45,7 @@ they are discovered automatically.
 | APP_SECRET_FILE | Variable | `APP_SECRET_FILE` | — | advanced | Path *inside the container* to a file holding the secret instead (e.g. `/run/secrets/APP_SECRET`, written by Infisical or another secrets agent). Leave `APP_SECRET` blank when using it, and add a read-only Path mapping for the file. |
 | Web UI port | Variable | `PORT` | `8080` | always | Listening port (host networking — change it here if 8080 is taken). |
 | Secure cookies (HTTPS) | Variable | `COOKIE_SECURE` | `false` | advanced | `true` when served over HTTPS via a reverse proxy. Enables Secure cookies and HSTS. |
-| Trust reverse proxy | Variable | `TRUST_PROXY` | `false` | advanced | `true` behind a reverse proxy so rate limiting / audit log see real client IPs. |
+| Trust reverse proxy | Variable | `TRUST_PROXY` | `false` | advanced | `true` behind one reverse proxy so rate limiting / audit log see real client IPs (or the number of proxies, or their addresses / CIDR ranges). |
 | Session idle timeout (hours) | Variable | `SESSION_IDLE_HOURS` | `72` | advanced | Sign out sessions unused for this long. |
 | Session lifetime (days) | Variable | `SESSION_TTL_DAYS` | `30` | advanced | Maximum session lifetime. |
 | Allow printers outside the LAN | Variable | `ALLOW_PUBLIC_PRINTER_HOSTS` | `false` | advanced | Allow non-private printer addresses (e.g. routed VPN). |

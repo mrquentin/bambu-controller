@@ -333,6 +333,32 @@ describe('linking', () => {
     assert.equal(elsewhere.params.get('error'), 'linked-elsewhere');
   });
 
+  it('refused by the groups, a linked account loses its sessions and tokens, and its password stops working until the groups let it in', async () => {
+    assert.equal((await call('admin', 'POST', '/api/users', { username: 'lars', password: PASSWORD, role: 'viewer' })).statusCode, 200);
+    cookies.lars = cookieNamed(await call(null, 'POST', '/api/auth/login', { username: 'lars', password: PASSWORD }), 'bc_session')!;
+    assert.equal((await signIn({ sub: 'r-1', groups: ['makers'] }, { linkAs: 'lars' })).params.get('linked'), '1');
+    const signedIn = await signIn({ sub: 'r-1', groups: ['makers'] });
+    assert.equal((await whoAmI(signedIn.session)).role, 'operator');
+    const created = await call('lars', 'POST', '/api/tokens', { name: 'script', role: 'operator' });
+    assert.equal(created.statusCode, 200, created.body);
+    const bearer = { authorization: `Bearer ${created.json().token}` };
+    assert.equal((await app.inject({ method: 'GET', url: '/api/printers', headers: bearer })).statusCode, 200);
+
+    // Removed from every group at the provider.
+    assert.equal((await signIn({ sub: 'r-1', groups: ['strangers'] })).params.get('error'), 'not-allowed');
+    assert.equal(await whoAmI(signedIn.session), null);
+    assert.equal(await whoAmI(cookies.lars), null);
+    assert.equal((await app.inject({ method: 'GET', url: '/api/printers', headers: bearer })).statusCode, 401);
+    const password = await call(null, 'POST', '/api/auth/login', { username: 'lars', password: PASSWORD });
+    assert.equal(password.statusCode, 403);
+    assert.match(password.json().error, /withdrawn/);
+    assert.ok((await audit()).some((a) => a.action === 'user.access_revoked' && a.username === 'lars'));
+
+    // Back in a group: in again, by the provider and by password.
+    assert.equal((await whoAmI((await signIn({ sub: 'r-1', groups: ['family'] })).session)).role, 'viewer');
+    assert.equal((await call(null, 'POST', '/api/auth/login', { username: 'lars', password: PASSWORD })).statusCode, 200);
+  });
+
   it('asks for the app’s own second factor afterwards (OIDC_2FA=local), not with OIDC_2FA=provider', async () => {
     const setup = (await call('linda', 'POST', '/api/auth/2fa/setup', { password: PASSWORD })).json() as TwoFactorSetup;
     const code = () => hotp(base32Decode(setup.secret), timeStep(Date.now()));

@@ -5,6 +5,7 @@ import { safeRemotePath } from '../bambu/ftps.ts';
 import { mediaOf } from '../../shared/files.ts';
 import { config } from '../config.ts';
 import { HttpError } from '../http-error.ts';
+import { trackStream } from '../streams.ts';
 import { idParams, remotePathQuery, type RemotePathQuery } from '../validation.ts';
 import { withPrinter, type PrinterRoute } from './shared.ts';
 
@@ -79,7 +80,11 @@ export async function mediaRoutes(app: FastifyInstance) {
       };
       if (p.camera.latest) writeFrame(p.camera.latest);
       const unsubscribe = p.camera.subscribe(writeFrame);
-      request.raw.on('close', unsubscribe);
+      const untrack = trackStream(request, () => res.destroy());
+      request.raw.on('close', () => {
+        unsubscribe();
+        untrack();
+      });
     }),
   );
 
@@ -105,7 +110,11 @@ export async function mediaRoutes(app: FastifyInstance) {
       reply.hijack();
       const res = reply.raw;
       const controller = new AbortController();
-      res.on('close', () => controller.abort());
+      const untrack = trackStream(request, () => res.destroy());
+      res.on('close', () => {
+        untrack();
+        controller.abort();
+      });
       const fail = (status: number, message: string) => {
         if (res.headersSent) return res.destroy();
         res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: message }));

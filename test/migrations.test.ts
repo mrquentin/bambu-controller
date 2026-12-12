@@ -367,6 +367,29 @@ test('version 8: spools and job filaments; existing jobs and printers gain empty
   assert.equal((db.prepare('SELECT COUNT(*) AS n FROM job_filaments').get() as { n: number }).n, 0);
 });
 
+test('version 9: no account starts withdrawn; accounts the proxy made (no password, no OIDC link) become proxy-managed', async () => {
+  const { db } = tempDb();
+  assert.equal(await migrate(db, {}, migrations.filter((m) => m.version <= 8)), 8);
+  const user = db.prepare(`INSERT INTO users (id, username, password_hash, role, created_at) VALUES (?, ?, ?, 'viewer', 0)`);
+  user.run(1, 'admin', 'scrypt$x');
+  user.run(2, 'proxied', '!proxy');
+  user.run(3, 'sso', '!proxy');
+  db.prepare(`INSERT INTO oidc_identities (user_id, issuer, subject, created_at) VALUES (3, 'https://idp', 'sub-3', 0)`).run();
+  assert.equal(await migrate(db, {}, migrations.filter((m) => m.version <= 9)), 9);
+
+  assert.deepEqual(
+    db.prepare('SELECT id, access_revoked_at, proxy_managed FROM users ORDER BY id').all().map((r) => ({ ...r })),
+    [
+      { id: 1, access_revoked_at: null, proxy_managed: 0 },
+      { id: 2, access_revoked_at: null, proxy_managed: 1 },
+      { id: 3, access_revoked_at: null, proxy_managed: 0 },
+    ],
+  );
+  // New accounts default to not managed.
+  user.run(4, 'new', 'scrypt$y');
+  assert.deepEqual({ ...db.prepare('SELECT proxy_managed FROM users WHERE id = 4').get() }, { proxy_managed: 0 });
+});
+
 test('a database newer than the code is refused', async () => {
   const { db } = tempDb();
   await migrate(db);

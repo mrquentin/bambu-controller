@@ -169,14 +169,28 @@ export async function disableTwoFactor(userId: number) {
   });
 }
 
-/** After removing a passkey. */
-export async function passkeyRemoved(userId: number) {
-  await db.transaction((tx) => dropLeftoversWithoutFactor(userId, tx));
+/**
+ * After removing a passkey. The account's other sessions are signed out: one of
+ * them may have been signed in with that passkey (sessions don't record which),
+ * and a removed passkey must stop giving access. The session that removed it
+ * (`keepSessionToken`, its cookie) stays.
+ */
+export async function passkeyRemoved(userId: number, keepSessionToken: string | undefined) {
+  await db.transaction(async (tx) => {
+    await dropLeftoversWithoutFactor(userId, tx);
+    if (keepSessionToken) await tx.run('DELETE FROM sessions WHERE user_id = ? AND token_hash != ?', userId, sha256(keepSessionToken));
+    else await tx.run('DELETE FROM sessions WHERE user_id = ?', userId);
+  });
 }
 
-/** Admin reset (lost phone and security key): authenticator app, passkeys, recovery codes and waiting sign-ins all go. */
+/**
+ * Admin reset (lost phone and security key): authenticator app, passkeys,
+ * recovery codes and waiting sign-ins all go, and so do the account's
+ * sessions, which a lost device may still hold.
+ */
 export async function resetTwoFactor(userId: number) {
   await db.transaction(async (tx) => {
+    await tx.run('DELETE FROM sessions WHERE user_id = ?', userId);
     await tx.run('DELETE FROM passkeys WHERE user_id = ?', userId);
     await tx.run('UPDATE users SET totp_secret = NULL, totp_pending_secret = NULL, totp_last_step = NULL, totp_enabled_at = NULL WHERE id = ?', userId);
     await dropLeftoversWithoutFactor(userId, tx);

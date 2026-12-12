@@ -213,6 +213,8 @@ export interface UserInfo {
   twoFactorMissing: boolean;
   /** Most recent activity of any of the user's sessions; null when signed out everywhere. */
   lastSeenAt: number | null;
+  /** The identity provider's groups refused the account: it can't sign in until they let it in or an admin restores it. */
+  accessRevoked: boolean;
 }
 
 /**

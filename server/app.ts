@@ -11,7 +11,7 @@ import { SESSION_COOKIE, requireAuth, userFromToken } from './auth.ts';
 import { config } from './config.ts';
 import { HttpError } from './http-error.ts';
 import { log } from './log.ts';
-import { authenticateByProxy } from './proxy-auth.ts';
+import { authenticateByProxy, proxyRefusesBearer } from './proxy-auth.ts';
 import { accountRoutes, authRoutes } from './routes/auth.ts';
 import { backupRoutes } from './routes/backup.ts';
 import { channelRoutes } from './routes/channels.ts';
@@ -45,6 +45,24 @@ export function rewriteVersionedUrl(url: string): string {
   return rest === '' || rest[0] === '/' || rest[0] === '?' ? `/api${rest}` : url;
 }
 
+/**
+ * An API request: decided on the route that matched, not on the raw URL. The
+ * router decodes the path (`/%61pi/auth/login` runs the `/api/auth/login`
+ * handler), so a test of the raw URL could be skipped by encoding it, and with
+ * it the rate limits, authentication and the CSRF check. Requests that match
+ * no route fall back to the URL (they only get a 404).
+ */
+export function isApiRequest(request: { url: string; routeOptions: { url?: string } }): boolean {
+  const route = request.routeOptions.url;
+  return route !== undefined ? route.startsWith('/api/') : request.url.startsWith('/api/');
+}
+
+/** A trusted reverse proxy named a user who may not come in. */
+const PROXY_REFUSED = "Your account isn't allowed in: ask an administrator";
+
+/** Trust the nearest `hops` proxies' X-Forwarded-For entries (hop 0 is the TCP peer). */
+const trustHops = (hops: number) => (_address: string, hop: number) => hop < hops;
+
 /** `Authorization: Bearer <token>` → the token; undefined without that header, '' when malformed. */
 function bearerToken(header: string | undefined): string | undefined {
   if (!header) return undefined;
@@ -64,7 +82,9 @@ export async function buildApp() {
   const app = Fastify({
     ...(https ? { https } : {}),
     loggerInstance: log,
-    trustProxy: config.trustProxy,
+    // A hop count trusts that many proxies in front of the app (Fastify's own
+    // number support, as a function for its types).
+    trustProxy: typeof config.trustProxy === 'number' ? trustHops(config.trustProxy) : config.trustProxy,
     bodyLimit: 1024 * 1024,
     keepAliveTimeout: 10_000,
     requestTimeout: 0, // streams (camera, SSE, video) are long-lived by design
@@ -115,7 +135,7 @@ export async function buildApp() {
     max: config.rateLimitPerMinute,
     timeWindow: '1 minute',
     // Static assets are cheap and cached; only throttle the API.
-    allowList: (request) => !request.url.startsWith('/api/'),
+    allowList: (request) => !isApiRequest(request),
     onExceeded: (request) => app.log.warn({ ip: request.ip, url: request.url }, 'rate limit exceeded'),
   });
 
@@ -126,17 +146,21 @@ export async function buildApp() {
     // Set on the raw response so hijacked streaming responses (SSE, camera,
     // video) carry the same headers.
     for (const [name, value] of Object.entries(SECURITY_HEADERS)) reply.raw.setHeader(name, value);
-    if (!request.url.startsWith('/api/')) return;
+    if (!isApiRequest(request)) return;
     reply.raw.setHeader('Cache-Control', 'no-store');
 
     // An Authorization header means a script or integration: the token alone
     // decides, a session cookie sent along is ignored.
     const bearer = bearerToken(request.headers.authorization);
     if (bearer === undefined) {
-      // A trusted reverse proxy's header (AUTH_PROXY_HEADER) wins over the session cookie.
-      if (!(await authenticateByProxy(request))) request.user = await userFromToken(request.cookies[SESSION_COOKIE]);
+      // A trusted reverse proxy's header (AUTH_PROXY_HEADER) wins over the session
+      // cookie, and so does its refusal: no fallback to a cookie sent along.
+      const proxied = await authenticateByProxy(request);
+      if (proxied === 'refused') return reply.code(403).send({ error: PROXY_REFUSED });
+      if (proxied === 'none') request.user = await userFromToken(request.cookies[SESSION_COOKIE]);
       return;
     }
+    if (await proxyRefusesBearer(request)) return reply.code(403).send({ error: PROXY_REFUSED });
     const blocked = apiTokenBlockedFor(request.ip);
     if (blocked > 0) {
       reply.header('Retry-After', String(Math.ceil(blocked / 1000)));
@@ -160,7 +184,7 @@ export async function buildApp() {
   // Requests authenticated by an API token skip the header: a browser never
   // attaches the Authorization header by itself, so they can't be forged.
   app.addHook('preValidation', async (request, reply) => {
-    if (!request.url.startsWith('/api/') || ['GET', 'HEAD', 'OPTIONS'].includes(request.method)) return;
+    if (!isApiRequest(request) || ['GET', 'HEAD', 'OPTIONS'].includes(request.method)) return;
     const type = request.headers['content-type'] ?? '';
     const hasBody = Number(request.headers['content-length'] ?? 0) > 0 || request.headers['transfer-encoding'];
     if (hasBody && !type.startsWith('application/json') && !type.startsWith('multipart/form-data')) {
