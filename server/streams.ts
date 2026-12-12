@@ -33,11 +33,11 @@ function credentialOf(request: FastifyRequest): () => Promise<SessionUser | null
     return async () => (await userFromApiToken(token, request.ip))?.user ?? null;
   }
   if (request.proxyAuth) {
-    // The proxy named the user when the stream opened; its account must still exist.
+    // The proxy named the user when the stream opened; its account must still exist, with its access.
     const id = request.user!.id;
     return async () => {
       const row = await getUser(id);
-      return row ? { id: row.id, username: row.username, role: row.role, email: row.email } : null;
+      return row && row.access_revoked_at === null ? { id: row.id, username: row.username, role: row.role, email: row.email } : null;
     };
   }
   const token = request.cookies[SESSION_COOKIE];
