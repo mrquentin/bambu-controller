@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   JobObjectsCache,
+  MAX_SLICE_INFO,
+  attributes,
   candidatePaths,
   decodeXmlEntities,
   describeSkipped,
@@ -9,6 +11,7 @@ import {
   loadJob,
   parseSliceInfo,
   plateFromGcodeFile,
+  stripXmlComments,
   type JobFileStore,
 } from '../server/bambu/job-objects.ts';
 import { bufferSource, readZipDirectory, readZipEntry, type RangeSource } from '../server/bambu/zip.ts';
@@ -147,6 +150,62 @@ describe('slice_info.config parsing', () => {
       { id: 12, name: 'A&B été' },
       { id: 13, name: 'Object 13' },
     ]);
+  });
+
+  it('strips comments in one pass: no rejoined fragments, unterminated comments end the document', () => {
+    assert.equal(stripXmlComments('a<!-- x -->b<!---->c'), 'a b c');
+    // Removing the inner comment must not create a new "<!--" from its neighbours.
+    assert.equal(stripXmlComments('<!<!---->--'), '<! --');
+    assert.equal(stripXmlComments('a<!-- never closed <plate>'), 'a ');
+    assert.equal(stripXmlComments('a --> b'), 'a --> b');
+    const xml = `<config><plate><metadata key="index" value="1"/>
+      <object identify_id="1" name="kept"/>
+      <!-- <object identify_id="2" name="hidden"/> --><object identify_id="3" name="kept too"/>
+      <!-- <object identify_id="4" name="unterminated"/>
+    </plate></config>`;
+    // The unterminated comment swallows the closing </plate>: no plate at all, like an XML parser.
+    assert.deepEqual(parseSliceInfo(xml), []);
+    const [plate] = parseSliceInfo(xml.replace('<!-- <object identify_id="4"', '<object identify_id="4"'));
+    assert.deepEqual(plate.objects.map((o) => o.id), [1, 3, 4]);
+  });
+
+  it('reads attributes like the XML grammar, skipping junk', () => {
+    assert.deepEqual(attributes(` a="1" b = '2' c=3 d="x'y" e:f.g-h="&amp;" bad="unclosed`), {
+      a: '1',
+      b: '2',
+      d: "x'y",
+      'e:f.g-h': '&',
+    });
+    assert.deepEqual(attributes(`x"key="v"value='w'`), { key: 'v', value: 'w' });
+    assert.deepEqual(attributes(`a="never closed b='2'`), { b: '2' });
+  });
+
+  it('ignores tags with a longer name and plates that never close', () => {
+    const [plate] = parseSliceInfo(`<config><plates_meta/><plate><objectX identify_id="9"/><object identify_id="5"/></plate>
+      <plate><object identify_id="6"/></config>`);
+    assert.deepEqual(plate.objects, [{ id: 5, name: 'Object 5' }]);
+  });
+
+  it('parses crafted inputs of the maximum size in linear time', () => {
+    const size = MAX_SLICE_INFO;
+    const k = Math.floor((size - 7) / 7);
+    const crafted = {
+      'nested comments': '<!'.repeat(k) + '<!---->' + '---->'.repeat(k),
+      'unclosed plates': '<plate>'.repeat(size / 7),
+      'unterminated tags': '<plate>' + '<metadata '.repeat(size / 10 - 1) + '</plate>',
+      'long attribute names': '<plate><object ' + 'a'.repeat(size - 32) + '/></plate>',
+      'unclosed quotes': '<plate><object ' + 'a="'.repeat(size / 3 - 20) + '/></plate>',
+      'many plates': '<plate><object identify_id="1"/></plate>'.repeat(size / 40),
+      'similar tag names': '<plate>' + '<plate_'.repeat(size / 7 - 2) + '</plate>',
+    };
+    for (const [label, xml] of Object.entries(crafted)) {
+      assert.ok(xml.length <= size, label);
+      const started = performance.now();
+      parseSliceInfo(xml);
+      const ms = performance.now() - started;
+      // The former regex/fixpoint parser took 10+ s on several of these (a cold JIT on a Pi needs ~0.4 s).
+      assert.ok(ms < 1000, `${label}: ${ms.toFixed(0)} ms`);
+    }
   });
 
   it('decodes entities without double-unescaping', () => {

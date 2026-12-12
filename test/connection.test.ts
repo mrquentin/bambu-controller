@@ -207,3 +207,67 @@ describe('PrinterConnection reconnects and silence detection', () => {
     assert.equal(conn.status, 'offline');
   });
 });
+
+describe('PrinterConnection with malformed reports', () => {
+  it('ignores reports that are not objects or carry malformed AMS data, and keeps working', () => {
+    let client: FakeClient | null = null;
+    const conn = new PrinterConnection(row, {
+      connect: () => {
+        client = new FakeClient();
+        return client as unknown as MqttClient;
+      },
+    });
+    conn.start();
+    client!.open();
+    client!.report({ gcode_state: 'RUNNING', ams: { ams: [{ id: '0', tray: [{ id: '0', remain: 80 }] }] } });
+    const send = (raw: string) => client!.emit('message', 'report', Buffer.from(raw));
+    for (const raw of [
+      'null',
+      '5',
+      '"text"',
+      '[1, 2]',
+      '[null]',
+      '{"print": null}',
+      '{"print": [1]}',
+      '{"info": {"command": "get_version", "module": null}}',
+      '{"info": {"command": "get_version", "module": [null, 1, {"name": "ota"}]}}',
+      '{"print": {"command": "push_status", "ams": {"ams": [null, 1, "x", [], {"id": "0", "tray": [null, 2, {"id": "1"}]}]}}}',
+      '{"print": {"command": "push_status", "ams": {"ams": [{"id": "0", "tray": "not a list"}]}}}',
+      '{"print": {"command": "push_status", "ams": {"ams": null}}}',
+      '{"print": {"command": "push_status", "ams": {"ams": [{"id": "1", "tray": [{"id": "0"}]}]}}}',
+    ]) {
+      assert.doesNotThrow(() => send(raw), raw);
+    }
+    assert.deepEqual(conn.modules, [{ name: 'ota' }]);
+    // Previous state whose tray list is not an array (e.g. from an older report).
+    conn.state.ams = { ams: [{ id: '0', tray: 'broken' }] };
+    assert.doesNotThrow(() => client!.report({ ams: { ams: [{ id: '0', tray: [{ id: '0', remain: 5 }] }] } }));
+    assert.deepEqual(conn.state.ams.ams, [{ id: '0', tray: [{ id: '0', remain: 5 }] }]);
+
+    client!.report({ mc_percent: 42 });
+    assert.equal(conn.state.mc_percent, 42);
+    assert.equal(conn.status, 'online');
+    conn.stop();
+  });
+
+  it('contains exceptions thrown while handling a report', () => {
+    let client: FakeClient | null = null;
+    const conn = new PrinterConnection(row, {
+      connect: () => {
+        client = new FakeClient();
+        return client as unknown as MqttClient;
+      },
+    });
+    conn.start();
+    client!.open();
+    const boom = () => {
+      throw new Error('listener failure');
+    };
+    conn.on('update', boom);
+    assert.doesNotThrow(() => client!.report({ mc_percent: 1 }));
+    assert.doesNotThrow(() => client!.report({ mc_percent: 2 }));
+    conn.off('update', boom);
+    assert.equal(conn.state.mc_percent, 2);
+    conn.stop();
+  });
+});

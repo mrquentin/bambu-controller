@@ -79,10 +79,16 @@ jobs:
       - name: Build image
         run: docker build --build-arg APP_VERSION=ci -t bambu-controller:ci .
 
+      # The scanner gets the image as a read-only tarball, not the Docker socket
+      # (which would give it root on the runner). Its image is pinned by digest
+      # in .github/trivy/Dockerfile.
       - name: Trivy (fail on fixable high/critical)
         run: |
-          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.76.2 \
-            image --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed bambu-controller:ci
+          trivy_image=$(sed -n 's/^FROM //p' .github/trivy/Dockerfile)
+          docker save -o "$RUNNER_TEMP/image.tar" bambu-controller:ci
+          chmod a+r "$RUNNER_TEMP/image.tar"
+          docker run --rm -v "$RUNNER_TEMP/image.tar:/image.tar:ro" "$trivy_image" \
+            image --input /image.tar --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed
 
       - name: Smoke test (hardened runtime)
         run: |

@@ -9,11 +9,20 @@ import { trackStream } from '../streams.ts';
 import { idParams, remotePathQuery, type RemotePathQuery } from '../validation.ts';
 import { withPrinter, type PrinterRoute } from './shared.ts';
 
-/** ffmpeg converting a video (AVI / MKV timelapses) to fragmented MP4 on stdout. */
+/**
+ * ffmpeg converting a video (AVI / MKV timelapses) to fragmented MP4 on stdout.
+ * `input` is "pipe:0" (bytes from the printer on stdin) or a local file path.
+ * The bytes are untrusted: only the AVI and Matroska demuxers may read them
+ * (others, like hls or concat, open further URLs named in the data), and only
+ * the one protocol the input needs may be opened.
+ */
 export function transcoder(input: string) {
+  const piped = input === 'pipe:0';
   return spawn(
     config.ffmpegPath,
-    ['-hide_banner', '-loglevel', 'error', '-i', input, '-an', '-c:v', 'libx264', '-preset', 'veryfast',
+    ['-hide_banner', '-loglevel', 'error',
+      '-protocol_whitelist', piped ? 'pipe' : 'file', '-format_whitelist', 'avi,matroska',
+      '-i', piped ? input : `file:${input}`, '-an', '-c:v', 'libx264', '-preset', 'veryfast',
       '-pix_fmt', 'yuv420p', '-movflags', 'frag_keyframe+empty_moov+default_base_moof', '-f', 'mp4', 'pipe:1'],
     { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true },
   );
