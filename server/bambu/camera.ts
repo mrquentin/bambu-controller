@@ -96,6 +96,10 @@ class RtspsFfmpegSource extends EventEmitter implements FrameSource {
         '-timeout', '10000000', // socket I/O timeout (µs)
         '-fflags', 'nobuffer',
         '-flags', 'low_delay',
+        // The URL is ours, but the stream comes from the printer: RTSP demuxer
+        // only, and no protocol beyond RTSPS (TLS over TCP; it forces TCP transport).
+        '-f', 'rtsp',
+        '-protocol_whitelist', 'rtsp,rtsps,tls,tcp',
         '-i', url,
         '-an',
         '-vf', 'fps=15',
