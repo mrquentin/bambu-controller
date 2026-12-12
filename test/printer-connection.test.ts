@@ -7,7 +7,7 @@ import { Aedes } from 'aedes';
 import selfsigned from 'selfsigned';
 import * as cmd from '../server/bambu/commands.ts';
 import type { PrinterEvent } from '../server/bambu/job-events.ts';
-import { PrinterConnection, testConnection } from '../server/bambu/printer.ts';
+import { MAX_PACKET_BYTES, PrinterConnection, testConnection } from '../server/bambu/printer.ts';
 import type { PrinterRow } from '../server/db.ts';
 
 /**
@@ -280,6 +280,16 @@ describe('PrinterConnection against an MQTT broker', () => {
     await publish({ print: { command: 'push_status', mc_percent: 14 } });
     await until(conn, () => conn.state.mc_percent === 14, 'next report');
     assert.equal(conn.status, 'online');
+  });
+
+  it('drops the connection when the printer sends an oversized packet', async () => {
+    const conn = connect();
+    await until(conn, () => conn.state.gcode_state === 'RUNNING', 'pushall report');
+    await publish({ print: { command: 'push_status', padding: 'x'.repeat(MAX_PACKET_BYTES) } });
+    await until(conn, () => conn.status === 'error', 'oversized packet error');
+    assert.match(conn.error!, /MQTT packet over 1 MB/);
+    assert.equal(conn.state.padding, undefined);
+    assert.ok(conn.nextRetryAt > 0, 'a reconnect is scheduled');
   });
 
   it('reports a wrong access code', async () => {
