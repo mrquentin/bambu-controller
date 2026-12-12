@@ -56,7 +56,11 @@ export interface LoadedJob {
 }
 
 const MAX_OBJECTS = 2000;
-const MAX_SLICE_INFO = 2 * 1024 * 1024;
+/**
+ * Cap on `Metadata/slice_info.config` (real ones are a few KB; a plate at the
+ * MAX_OBJECTS limit is ~150 KB). Parsing is linear, so this bounds memory.
+ */
+export const MAX_SLICE_INFO = 512 * 1024;
 const MAX_IMAGE = 4 * 1024 * 1024;
 /** Refuse absurd files outright: the archive is read by range, never downloaded whole. */
 const MAX_ARCHIVE = 2 * 1024 * 1024 * 1024;
@@ -73,14 +77,117 @@ export function decodeXmlEntities(text: string): string {
   });
 }
 
-function attributes(tag: string): Record<string, string> {
+const isNameChar = (c: number) =>
+  (c >= 48 && c <= 58) /* 0-9 : */ ||
+  (c >= 65 && c <= 90) ||
+  (c >= 97 && c <= 122) ||
+  c === 95 /* _ */ ||
+  c === 45 /* - */ ||
+  c === 46; /* . */
+const isSpace = (ch: string) => /\s/.test(ch);
+
+/**
+ * `name="value"` / `name='value'` pairs of a tag, in one linear scan (a regex
+ * like /([\w:.-]+)\s*=/ backtracks quadratically on long runs of name characters).
+ */
+export function attributes(tag: string): Record<string, string> {
   const out: Record<string, string> = {};
-  for (const m of tag.matchAll(/([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
-    out[m[1]] = decodeXmlEntities(m[2] ?? m[3] ?? '');
+  const n = tag.length;
+  // Once a quote has no closing match, no later one of that kind has one either.
+  const unclosed = { '"': false, "'": false };
+  let i = 0;
+  while (i < n) {
+    if (!isNameChar(tag.charCodeAt(i))) {
+      i++;
+      continue;
+    }
+    const start = i;
+    while (i < n && isNameChar(tag.charCodeAt(i))) i++;
+    const name = tag.slice(start, i);
+    let j = i;
+    while (j < n && isSpace(tag[j])) j++;
+    if (tag[j] !== '=') continue;
+    j++;
+    while (j < n && isSpace(tag[j])) j++;
+    const q = tag[j];
+    if (q !== '"' && q !== "'") {
+      i = j;
+      continue;
+    }
+    const end = unclosed[q] ? -1 : tag.indexOf(q, j + 1);
+    if (end < 0) {
+      unclosed[q] = true;
+      i = j + 1;
+      continue;
+    }
+    out[name] = decodeXmlEntities(tag.slice(j + 1, end));
+    i = end + 1;
   }
   return out;
 }
 
+/**
+ * XML comments removed in one linear scan. Each comment becomes a space, so
+ * removing one never joins its neighbours into a new "<!--" (as in
+ * "<!<!---->--"): what is left is exactly the text outside comments. Comments
+ * don't nest — the first "-->" closes — and an unterminated "<!--" comments out
+ * the rest of the document. A stray "-->" outside a comment is plain text.
+ */
+export function stripXmlComments(xml: string): string {
+  let out = '';
+  let pos = 0;
+  for (;;) {
+    const open = xml.indexOf('<!--', pos);
+    if (open < 0) return out + xml.slice(pos);
+    out += xml.slice(pos, open) + ' ';
+    const close = xml.indexOf('-->', open + 4);
+    if (close < 0) return out;
+    pos = close + 3;
+  }
+}
+
+/** Index just after `<name` at `from` when it is that tag (not `<nameX`), else -1. */
+function tagStart(xml: string, name: string, from: number): number {
+  for (;;) {
+    const at = xml.indexOf(`<${name}`, from);
+    if (at < 0) return -1;
+    const after = at + name.length + 1;
+    const c = xml.charCodeAt(after);
+    // Same boundary as /<name\b/: the next character is not a word character.
+    const word = (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95;
+    if (!word) return after;
+    from = after;
+  }
+}
+
+/** Attribute text of every `<name ...>` / `<name .../>` tag, scanned linearly. */
+function* tags(xml: string, name: string): Generator<string> {
+  let pos = 0;
+  for (;;) {
+    const start = tagStart(xml, name, pos);
+    if (start < 0) return;
+    const gt = xml.indexOf('>', start);
+    if (gt < 0) return; // unterminated tag: no later tag can end either
+    const attrs = xml.slice(start, gt);
+    yield attrs.endsWith('/') ? attrs.slice(0, -1) : attrs;
+    pos = gt + 1;
+  }
+}
+
+/** Content of every `<plate ...>...</plate>` element, scanned linearly. */
+function* plateBodies(xml: string): Generator<string> {
+  let pos = 0;
+  for (;;) {
+    const start = tagStart(xml, 'plate', pos);
+    if (start < 0) return;
+    const gt = xml.indexOf('>', start);
+    if (gt < 0) return;
+    const close = xml.indexOf('</plate>', gt + 1);
+    if (close < 0) return; // unclosed plate: no later plate can close either
+    yield xml.slice(gt + 1, close);
+    pos = close + '</plate>'.length;
+  }
+}
 
 /** A finite number >= 0, or null. */
 function positive(v: string | undefined): number | null {
@@ -99,32 +206,25 @@ export function hexColor(v: unknown): string | null {
 /** Parse `Metadata/slice_info.config` (Bambu Studio / OrcaSlicer). */
 export function parseSliceInfo(xml: string): SlicedPlate[] {
   const plates: SlicedPlate[] = [];
-  // Strip comments until none are left (a single pass can leave nested fragments like "<!<!---->--").
-  let body = xml;
-  for (let prev = ''; prev !== body; ) {
-    prev = body;
-    body = body.replace(/<!--[\s\S]*?-->/g, '');
-  }
-  for (const m of body.matchAll(/<plate\b[^>]*>([\s\S]*?)<\/plate>/g)) {
-    const inner = m[1];
+  for (const inner of plateBodies(stripXmlComments(xml))) {
     const meta = new Map<string, string>();
-    for (const m of inner.matchAll(/<metadata\b([^>]*?)\/?>/g)) {
-      const a = attributes(m[1]);
+    for (const tag of tags(inner, 'metadata')) {
+      const a = attributes(tag);
       if (a.key && !meta.has(a.key)) meta.set(a.key, a.value ?? '');
     }
     const index = Number(meta.get('index'));
     const objects: JobObject[] = [];
     const seen = new Set<number>();
-    for (const obj of inner.matchAll(/<object\b([^>]*?)\/?>/g)) {
-      const a = attributes(obj[1]);
+    for (const tag of tags(inner, 'object')) {
+      const a = attributes(tag);
       const id = objectId(a.identify_id);
       if (id === null || seen.has(id) || objects.length >= MAX_OBJECTS) continue;
       seen.add(id);
       objects.push({ id, name: (a.name ?? '').trim().slice(0, 200) || `Object ${id}` });
     }
     const filaments: SlicedFilament[] = [];
-    for (const f of inner.matchAll(/<filament\b([^>]*?)\/?>/g)) {
-      const a = attributes(f[1]);
+    for (const tag of tags(inner, 'filament')) {
+      const a = attributes(tag);
       const slot = Number(a.id);
       if (!Number.isInteger(slot) || slot < 1 || slot > 64 || filaments.some((x) => x.slot === slot)) continue;
       filaments.push({

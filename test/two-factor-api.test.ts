@@ -249,10 +249,15 @@ describe('managing 2FA', () => {
     assert.equal((await call('admin', 'DELETE', `/api/users/${admin.id}/2fa`)).statusCode, 400);
     assert.equal((await call('admin', 'DELETE', '/api/users/9999/2fa')).statusCode, 404);
 
+    assert.equal((await call('bob', 'GET', '/api/auth/2fa')).statusCode, 200);
     const res = await call('admin', 'DELETE', `/api/users/${bob.id}/2fa`);
     assert.equal(res.statusCode, 200, res.body);
     assert.equal((await call('admin', 'DELETE', `/api/users/${bob.id}/2fa`)).statusCode, 409);
-    assert.equal((await login('bob', nextIp())).json().ok, true);
+    // A lost device may still hold a session: the reset signs every session out.
+    assert.equal((await call('bob', 'GET', '/api/auth/2fa')).statusCode, 401);
+    const again = await login('bob', nextIp());
+    assert.equal(again.json().ok, true);
+    cookies.bob = cookieOf(again);
     const n = (await db.get('SELECT COUNT(*) AS n FROM recovery_codes WHERE user_id = ?', bob.id)) as { n: number };
     assert.equal(n.n, 0);
 

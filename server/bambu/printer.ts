@@ -108,6 +108,7 @@ export function testConnection(target: PrinterEndpoint, timeoutMs = 12_000) {
     const client = mqtt.connect(mqttOptions(target, 'bambu-web-test', timeoutMs));
     const listeners = listenTo(client);
     let connected = false;
+    limitPacketSize(client, () => finish({ ok: false, error: TOO_LARGE }));
     const finish = (result: { ok: true } | { ok: false; error: string }) => {
       clearTimeout(timer);
       listeners.discard();
@@ -143,38 +144,217 @@ function isPlainObject(v: unknown): v is Json {
 }
 
 /**
+ * Limits on what a printer (or an impostor, when TLS verification is off) can
+ * make this server hold and forward to every browser. A full X1/H2 `pushall`
+ * is 10-40 KB with well under 2 000 values, nested about 6 levels deep.
+ */
+/** Largest MQTT packet accepted from a printer; mqtt.js would otherwise buffer up to 256 MB. */
+export const MAX_PACKET_BYTES = 1024 * 1024;
+/** Objects and arrays nested deeper than this are dropped from reports. */
+export const MAX_STATE_DEPTH = 32;
+/** Values (objects, arrays and primitives) taken from one report. */
+export const MAX_REPORT_ENTRIES = 10_000;
+/** Values in the accumulated state; past this it restarts from the latest report. */
+export const MAX_STATE_ENTRIES = 20_000;
+
+/** How many values merging may still write (shared down the recursion). */
+interface Budget {
+  left: number;
+}
+
+const DROP = Symbol('drop');
+
+/** A copy of a report value, cut at MAX_STATE_DEPTH and at the budget, without prototype keys. */
+function prune(value: unknown, depth: number, budget: Budget): unknown {
+  if (value === null || typeof value !== 'object') {
+    budget.left--;
+    return value;
+  }
+  if (depth >= MAX_STATE_DEPTH) return DROP;
+  budget.left--;
+  if (Array.isArray(value)) {
+    const out: unknown[] = [];
+    for (const item of value) {
+      if (budget.left <= 0) break;
+      const copy = prune(item, depth + 1, budget);
+      out.push(copy === DROP ? null : copy); // keep indices stable
+    }
+    return out;
+  }
+  const out: Json = {};
+  for (const key in value) {
+    if (budget.left <= 0) break;
+    if (!Object.hasOwn(value, key) || key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+    const copy = prune((value as Json)[key], depth + 1, budget);
+    if (copy !== DROP) out[key] = copy;
+  }
+  return out;
+}
+
+/** Values kept from a command reply or firmware list (logged and sent to browsers). */
+const MAX_LOGGED_ENTRIES = 2_000;
+
+/** A pruned copy of a report fragment, holding at most `maxEntries` values. */
+function bounded<T>(value: T, maxEntries = MAX_LOGGED_ENTRIES): T {
+  const copy = prune(value, 0, { left: maxEntries });
+  return (copy === DROP ? null : copy) as T;
+}
+
+/** Values in `value`, counting at most `max` + 1 of them. */
+export function countEntries(value: unknown, max = Infinity): number {
+  let count = 0;
+  const stack: unknown[] = [value];
+  while (stack.length && count <= max) {
+    const v = stack.pop();
+    count++;
+    if (v !== null && typeof v === 'object') for (const child of Object.values(v)) stack.push(child);
+  }
+  return count;
+}
+
+/**
  * P1/A1 printers only send fields that changed, so reports must be merged
  * into the accumulated state. Arrays are replaced wholesale, except the AMS
  * unit list which is merged per unit id (partial AMS updates are common).
+ * `depth` is the depth of `target` in the state; values deeper than
+ * MAX_STATE_DEPTH and past the `budget` are dropped.
  */
-export function mergeState(target: Json, patch: Json) {
-  for (const [key, value] of Object.entries(patch)) {
+export function mergeState(target: Json, patch: Json, depth = 0, budget: Budget = { left: MAX_REPORT_ENTRIES }) {
+  for (const key in patch) {
+    if (budget.left <= 0) return;
+    if (!Object.hasOwn(patch, key)) continue;
     // Reports come from the network; a printer (or an impostor, when TLS
     // verification is off) must not be able to pollute prototypes. JSON.parse
     // keeps `__proto__` as an own key. Explicit comparisons (not a Set lookup)
     // so CodeQL recognises the guard; only own properties are merged into.
     if (key === '__proto__' || key === 'constructor' || key === 'prototype') continue;
+    const value = patch[key];
     if (isPlainObject(value) && Object.hasOwn(target, key) && isPlainObject(target[key])) {
-      mergeState(target[key], value);
-    } else if (key === 'ams' && Array.isArray(value) && Array.isArray(target[key])) {
-      target[key] = value.map((unit: Json) => {
-        const prev = (target[key] as Json[]).find((u) => u?.id === unit?.id);
-        if (!prev) return unit;
-        const { tray, ...rest } = unit;
-        const merged = structuredClone(prev);
-        mergeState(merged, rest);
-        if (Array.isArray(tray)) {
-          merged.tray = tray.map((t: Json) => {
-            const prevTray = (prev.tray ?? []).find((p: Json) => p?.id === t?.id);
-            return prevTray ? { ...prevTray, ...t } : t;
-          });
-        }
-        return merged;
-      });
+      if (depth + 1 >= MAX_STATE_DEPTH) continue;
+      budget.left--;
+      mergeState(target[key], value, depth + 1, budget);
+    } else if (key === 'ams' && Array.isArray(value)) {
+      if (depth + 1 >= MAX_STATE_DEPTH) continue;
+      target[key] = mergeAmsUnits(Array.isArray(target[key]) ? target[key] : [], value, depth + 1, budget);
     } else if (value !== undefined) {
-      target[key] = value;
+      const copy = prune(value, depth + 1, budget);
+      if (copy !== DROP) target[key] = copy;
     }
   }
+}
+
+/** The objects of `list` by their `id` (the first one wins). */
+function byId(list: unknown[]): Map<unknown, Json> {
+  const map = new Map<unknown, Json>();
+  for (const item of list) if (isPlainObject(item) && !map.has(item.id)) map.set(item.id, item);
+  return map;
+}
+
+/** The AMS unit list (at `depth`), merged per unit id and per tray id; entries that aren't objects are dropped. */
+function mergeAmsUnits(previous: unknown[], units: unknown[], depth: number, budget: Budget): Json[] {
+  budget.left--;
+  const out: Json[] = [];
+  const previousById = byId(previous);
+  for (const unit of units) {
+    if (budget.left <= 0) break;
+    if (!isPlainObject(unit)) continue;
+    const prev = previousById.get(unit.id);
+    // Copying the previous unit counts too (a report could repeat its id many times).
+    if (prev) budget.left -= countEntries(prev, budget.left);
+    if (budget.left <= 0) break;
+    const { tray, ...rest } = unit;
+    // A copy: the previous unit may be shared with an older snapshot.
+    const merged: Json = prev ? structuredClone(prev) : {};
+    budget.left--;
+    mergeState(merged, rest, depth + 1, budget);
+    if (Array.isArray(tray) && depth + 2 < MAX_STATE_DEPTH) {
+      const prevTrays = byId(Array.isArray(merged.tray) ? merged.tray : []);
+      const trays: Json[] = [];
+      budget.left--;
+      for (const t of tray) {
+        if (budget.left <= 0) break;
+        if (!isPlainObject(t)) continue;
+        const copy = prune(t, depth + 3, budget);
+        if (copy === DROP) continue;
+        const prevTray = prevTrays.get(t.id);
+        if (prevTray) budget.left -= Object.keys(prevTray).length;
+        trays.push(prevTray ? { ...prevTray, ...(copy as Json) } : (copy as Json));
+      }
+      merged.tray = trays;
+    } else if (!Array.isArray(merged.tray)) {
+      delete merged.tray;
+    }
+    out.push(merged);
+  }
+  return out;
+}
+
+/**
+ * `report` merged into `state`. When the accumulated state outgrows
+ * MAX_STATE_ENTRIES (a printer inventing new keys forever), it restarts from
+ * the report alone, which is itself capped at MAX_REPORT_ENTRIES.
+ */
+export function mergeReport(state: Json, report: Json): { state: Json; reset: boolean } {
+  mergeState(state, report);
+  if (countEntries(state, MAX_STATE_ENTRIES) <= MAX_STATE_ENTRIES) return { state, reset: false };
+  const fresh: Json = {};
+  mergeState(fresh, report);
+  return { state: fresh, reset: true };
+}
+
+/**
+ * Follows the MQTT framing of the bytes a printer sends (fixed header byte,
+ * Remaining Length, then that many bytes) and returns false as soon as a
+ * packet announces more than `max` bytes, before mqtt.js buffers it whole
+ * (mqtt.js only enforces a maximum packet size for MQTT 5; printers speak 3.1.1).
+ */
+export function mqttPacketSizeGuard(max: number): (chunk: Uint8Array) => boolean {
+  let skip = 0; // bytes of the current packet still to pass
+  let lengthBytes = -1; // -1: a fixed header byte comes next; else Remaining Length bytes read
+  let length = 0;
+  let failed = false;
+  return (chunk) => {
+    let i = 0;
+    while (!failed && i < chunk.length) {
+      if (skip > 0) {
+        const n = Math.min(skip, chunk.length - i);
+        skip -= n;
+        i += n;
+        continue;
+      }
+      const byte = chunk[i++];
+      if (lengthBytes < 0) {
+        lengthBytes = 0;
+        length = 0;
+        continue;
+      }
+      length += (byte & 0x7f) * 128 ** lengthBytes++;
+      if (byte & 0x80) {
+        if (lengthBytes >= 4) failed = true; // malformed: at most 4 length bytes
+        continue;
+      }
+      lengthBytes = -1;
+      if (length > max) failed = true;
+      skip = length;
+    }
+    return !failed;
+  };
+}
+
+const TOO_LARGE = `The printer sent an MQTT packet over ${MAX_PACKET_BYTES / 1024 / 1024} MB; the connection was closed.`;
+
+/** Ends the client's connection when the printer sends a packet over MAX_PACKET_BYTES. */
+function limitPacketSize(client: MqttClient, onTooLarge: () => void) {
+  const stream = client.stream as (MqttClient['stream'] & { destroy?: () => void }) | undefined;
+  if (typeof stream?.on !== 'function') return; // test doubles
+  const fits = mqttPacketSizeGuard(MAX_PACKET_BYTES);
+  const onData = (chunk: Uint8Array) => {
+    if (fits(chunk)) return;
+    stream.removeListener('data', onData);
+    onTooLarge();
+    stream.destroy?.();
+  };
+  stream.on('data', onData);
 }
 
 /**
@@ -206,6 +386,8 @@ export class PrinterConnection extends EventEmitter {
   private lastPushallAt = 0;
   private retryTimer: NodeJS.Timeout | null = null;
   private watchdog: NodeJS.Timeout | null = null;
+  private lastProblemAt = -Infinity;
+  private suppressedProblems = 0;
 
   constructor(
     row: PrinterSettings,
@@ -248,6 +430,12 @@ export class PrinterConnection extends EventEmitter {
     const listeners = listenTo(client);
     this.client = client;
     this.mqttListeners = listeners;
+    limitPacketSize(client, () => {
+      if (this.client !== client) return;
+      this.error = TOO_LARGE;
+      this.setStatus('error');
+      this.retryLater();
+    });
 
     listeners.on('connect', () => {
       this.error = null;
@@ -377,12 +565,24 @@ export class PrinterConnection extends EventEmitter {
   }
 
   private handleMessage(payload: Buffer) {
-    let json: Json;
+    let json: unknown;
     try {
       json = JSON.parse(payload.toString('utf8'));
     } catch {
       return;
     }
+    // `null`, numbers and arrays are valid JSON but no report.
+    if (!isPlainObject(json)) return;
+    // A malformed report must not take the server down: mqtt.js emits
+    // 'message' synchronously, so an exception here would be uncaught.
+    try {
+      this.applyReport(json);
+    } catch (err) {
+      this.reportProblem('failed to process a printer report', err);
+    }
+  }
+
+  private applyReport(json: Json) {
     this.lastReportAt = Date.now();
     this.stale = false;
     if (this.attempt > 0 && this.lastReportAt - this.connectedAt >= this.timing.stableAfterMs) this.attempt = 0;
@@ -391,21 +591,37 @@ export class PrinterConnection extends EventEmitter {
     if (isPlainObject(json.print)) {
       const command = json.print.command;
       if (command === 'push_status' || command === undefined) {
-        mergeState(this.state, json.print);
+        const merged = mergeReport(this.state, json.print);
+        this.state = merged.state;
+        if (merged.reset) this.reportProblem(`printer state outgrew ${MAX_STATE_ENTRIES} values, restarted from the latest report`);
         this.detectJobEvents();
       } else {
         this.pushLog('in', json);
       }
     }
-    if (isPlainObject(json.info) && json.info.command === 'get_version' && Array.isArray(json.info.module)) {
-      this.modules = json.info.module;
+    const info = isPlainObject(json.info) ? json.info : null;
+    const version = info?.command === 'get_version';
+    if (version && Array.isArray(info.module)) {
+      this.modules = bounded(info.module.filter(isPlainObject).slice(0, 100)) as FirmwareModule[];
     }
     for (const key of ['system', 'info', 'upgrade', 'mc_print', 'xcam', 'camera']) {
-      if (isPlainObject(json[key]) && !(key === 'info' && json.info.command === 'get_version')) {
+      if (isPlainObject(json[key]) && !(key === 'info' && version)) {
         this.pushLog('in', json);
       }
     }
     this.emit('update');
+  }
+
+  /** Logs a problem with this printer's reports, at most once a minute (a printer can send many per second). */
+  private reportProblem(message: string, err?: unknown) {
+    const now = Date.now();
+    if (now - this.lastProblemAt < 60_000) {
+      this.suppressedProblems++;
+      return;
+    }
+    log.warn({ err, printer: this.row.id, suppressed: this.suppressedProblems }, message);
+    this.lastProblemAt = now;
+    this.suppressedProblems = 0;
   }
 
   private detectJobEvents() {
@@ -420,7 +636,8 @@ export class PrinterConnection extends EventEmitter {
 
   private pushLog(direction: 'in' | 'out', payload: Json) {
     const inner = (Object.values(payload)[0] ?? {}) as Json;
-    this.log.push({ at: Date.now(), direction, command: String(inner.command ?? Object.keys(payload)[0]), payload });
+    const command = String(inner.command ?? Object.keys(payload)[0]).slice(0, 100);
+    this.log.push({ at: Date.now(), direction, command, payload: direction === 'in' ? bounded(payload) : payload });
     if (this.log.length > 100) this.log.splice(0, this.log.length - 100);
   }
 

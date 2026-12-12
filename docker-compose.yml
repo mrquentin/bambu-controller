@@ -23,7 +23,7 @@ services:
       # The file must hold exactly the value APP_SECRET had (one trailing newline
       # is ignored), or stored printer access codes can't be decrypted.
       # COOKIE_SECURE: "true"   # when served over HTTPS (reverse proxy)
-      # TRUST_PROXY: "true"     # when behind a reverse proxy
+      # TRUST_PROXY: "true"     # when behind one reverse proxy (or the number of proxies, or their CIDR)
       # TLS_CERT_FILE: /certs/fullchain.pem   # or terminate HTTPS here
       # TLS_KEY_FILE: /certs/privkey.pem
       # Optional email (invitations, password resets); see README:

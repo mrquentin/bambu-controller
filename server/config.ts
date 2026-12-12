@@ -188,15 +188,15 @@ function headerName(name: string): string | null {
 }
 
 /** "10.0.0.5", "10.0.0.0/8", "fd00::/8" → normalized CIDR; throws on anything else. */
-export function parseCidr(entry: string): string {
+export function parseCidr(entry: string, variable = 'AUTH_PROXY_TRUSTED'): string {
   const [address = '', prefix, extra] = entry.split('/');
   const family = net.isIP(address);
   const max = family === 4 ? 32 : 128;
   const bits = prefix === undefined ? max : /^\d{1,3}$/.test(prefix) ? Number(prefix) : NaN;
   if (!family || extra !== undefined || !(bits >= 0 && bits <= max)) {
-    throw new Error(`Invalid AUTH_PROXY_TRUSTED entry "${entry}" (expected an IP address or CIDR range, e.g. 172.18.0.0/16)`);
+    throw new Error(`Invalid ${variable} entry "${entry}" (expected an IP address or CIDR range, e.g. 172.18.0.0/16)`);
   }
-  if (bits === 0) throw new Error(`AUTH_PROXY_TRUSTED must not trust every address ("${entry}"): list your proxy's address`);
+  if (bits === 0) throw new Error(`${variable} must not trust every address ("${entry}"): list your proxy's address`);
   return `${address.toLowerCase()}/${bits}`;
 }
 
@@ -215,6 +215,27 @@ const setWithoutFeature = (defaults: Record<string, string>) =>
 
 const listOf = (value: string | null) => (value ?? '').split(/[\s,]+/).filter(Boolean);
 
+/** Most reverse-proxy hops TRUST_PROXY may name (a CDN in front of a proxy is 2). */
+const MAX_PROXY_HOPS = 5;
+
+/**
+ * Which X-Forwarded-For entries to believe (Fastify's trustProxy): false when
+ * unset; a hop count; or the proxies' addresses / CIDR ranges. `true` means one
+ * hop: the address the proxy in front of the app saw. Trusting every hop (as
+ * Fastify's `true` does) would let any client choose its address by sending
+ * the header itself, through a proxy that appends to it.
+ */
+export function parseTrustProxy(value: string | null): false | number | string[] {
+  if (!value || value.toLowerCase() === 'false') return false;
+  if (value.toLowerCase() === 'true') return 1;
+  if (/^\d+$/.test(value)) {
+    const hops = Number(value);
+    if (hops < 1 || hops > MAX_PROXY_HOPS) throw new Error(`Invalid TRUST_PROXY="${value}" (expected 1 to ${MAX_PROXY_HOPS} hops)`);
+    return hops;
+  }
+  return listOf(value).map((entry) => parseCidr(entry, 'TRUST_PROXY'));
+}
+
 /**
  * Reverse-proxy forward-auth (Authelia, Authentik…): off unless
  * AUTH_PROXY_HEADER is set, and then only requests coming straight from an
@@ -230,7 +251,7 @@ function proxyAuth(): ProxyAuthConfig | null {
     if (set.length) throw new Error(`${set.join(', ')} need${set.length === 1 ? 's' : ''} AUTH_PROXY_HEADER`);
     return null;
   }
-  const trusted = listOf(optional('AUTH_PROXY_TRUSTED')).map(parseCidr);
+  const trusted = listOf(optional('AUTH_PROXY_TRUSTED')).map((entry) => parseCidr(entry));
   if (!trusted.length) {
     throw new Error("AUTH_PROXY_TRUSTED is required with AUTH_PROXY_HEADER: the reverse proxy's IP address(es) or CIDR range(s)");
   }
@@ -492,7 +513,8 @@ export const config = {
   /** Optional built-in HTTPS (otherwise terminate TLS at a reverse proxy). */
   tlsCertFile,
   tlsKeyFile,
-  trustProxy: bool('TRUST_PROXY'),
+  /** X-Forwarded-For entries to believe for the client's IP (see parseTrustProxy). */
+  trustProxy: parseTrustProxy(optional('TRUST_PROXY')),
   /** Secure cookies + HSTS: on with built-in HTTPS, or set COOKIE_SECURE=true behind an HTTPS proxy. */
   cookieSecure: bool('COOKIE_SECURE') || Boolean(tlsCertFile && tlsKeyFile),
   /** Absolute session lifetime. */

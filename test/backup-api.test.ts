@@ -167,8 +167,17 @@ after(async () => {
   await app.close();
 });
 
-/** What a backup from before schema 8 lacks: spools, job filaments and the new printer / job columns. */
+/** What a backup from before schema 9 lacks: the users' group access columns. */
+function withoutSchema9(data: Record<string, unknown>) {
+  for (const user of data.users as Record<string, unknown>[]) {
+    delete user.access_revoked_at;
+    delete user.proxy_managed;
+  }
+}
+
+/** What a backup from before schema 8 lacks: spools, job filaments and the new printer / job columns (and schema 9's). */
 function withoutSchema8(data: Record<string, unknown>) {
+  withoutSchema9(data);
   delete data.spools;
   delete data.jobFilaments;
   for (const printer of data.printers as Record<string, unknown>[]) delete printer.power_w;

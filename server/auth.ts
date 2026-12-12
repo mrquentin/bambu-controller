@@ -144,7 +144,7 @@ export async function userFromToken(token: string | undefined): Promise<SessionU
   }>(
     `SELECT u.id, u.username, u.role, u.email, s.expires_at, s.last_seen_at, s.method,
             (u.totp_secret IS NOT NULL OR EXISTS (SELECT 1 FROM passkeys p WHERE p.user_id = u.id)) AS has_second_factor
-     FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?`,
+     FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ? AND u.access_revoked_at IS NULL`,
     hash,
   );
   if (!row) return null;
@@ -223,10 +223,11 @@ export async function getUser(id: number, q: Queryable = db): Promise<UserRow | 
 }
 
 export async function listUsers(): Promise<UserInfo[]> {
-  const rows = await db.all<Omit<UserInfo, 'twoFactor' | 'sso' | 'twoFactorMissing'> & { twoFactor: number; sso: number }>(
+  const rows = await db.all<Omit<UserInfo, 'twoFactor' | 'sso' | 'twoFactorMissing' | 'accessRevoked'> & { twoFactor: number; sso: number; accessRevoked: number }>(
     `SELECT u.id, u.username, u.role, u.email, u.created_at AS "createdAt",
             (SELECT MAX(s.last_seen_at) FROM sessions s WHERE s.user_id = u.id) AS "lastSeenAt",
             u.totp_secret IS NOT NULL AS "twoFactor",
+            u.access_revoked_at IS NOT NULL AS "accessRevoked",
             (SELECT COUNT(*) FROM passkeys p WHERE p.user_id = u.id) AS passkeys,
             EXISTS (SELECT 1 FROM oidc_identities o WHERE o.user_id = u.id) AS sso
      FROM users u ORDER BY lower(u.username)`,
@@ -238,6 +239,7 @@ export async function listUsers(): Promise<UserInfo[]> {
       ...u,
       twoFactor,
       sso: !!u.sso,
+      accessRevoked: !!u.accessRevoked,
       twoFactorMissing: !twoFactor && u.passkeys === 0 && requiredFor(u.role),
     };
   });
@@ -301,6 +303,40 @@ export async function setRole(userId: number, role: Role): Promise<boolean> {
     );
     return changed > 0;
   });
+}
+
+/**
+ * The identity provider's groups (OIDC_GROUPS_CLAIM, AUTH_PROXY_GROUPS_HEADER)
+ * refused this account: its sessions, API tokens, push subscriptions and
+ * waiting sign-ins go, and userFromToken / userFromApiToken refuse it until
+ * restoreGroupAccess. Password and passkey sign-in can't get around the
+ * groups then. The last administrator is never locked out (false), as it is
+ * never demoted.
+ */
+export async function revokeGroupAccess(userId: number): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    if (db.dialect === 'postgres') await tx.all(`SELECT id FROM users WHERE role = 'admin' FOR UPDATE`);
+    const changed = await tx.run(
+      `UPDATE users SET access_revoked_at = ? WHERE id = ? AND access_revoked_at IS NULL
+         AND (role != 'admin' OR (SELECT COUNT(*) FROM users WHERE role = 'admin' AND access_revoked_at IS NULL) > 1)`,
+      Date.now(),
+      userId,
+    );
+    if (!changed) return false;
+    // account_links: its pending password resets (invitations name no user).
+    for (const table of ['sessions', 'api_tokens', 'push_subscriptions', 'login_challenges', 'account_links']) {
+      await tx.run(`DELETE FROM ${table} WHERE user_id = ?`, userId);
+    }
+    return true;
+  });
+}
+
+/** Shown when a revoked account (revokeGroupAccess) tries to sign in another way. */
+export const ACCESS_WITHDRAWN = 'Your access was withdrawn by your sign-in provider: ask an administrator';
+
+/** The groups let the account in again, or an admin set its role: it may sign in again. True when it was revoked. */
+export async function restoreGroupAccess(userId: number): Promise<boolean> {
+  return (await db.run('UPDATE users SET access_revoked_at = NULL WHERE id = ? AND access_revoked_at IS NOT NULL', userId)) > 0;
 }
 
 /** Its sessions and pending password resets go with it (foreign key cascade). */
@@ -459,10 +495,35 @@ declare module 'fastify' {
  *  - per IP: 5 failures -> 30 s lockout, doubling up to 15 min
  *  - per account name: 5 failures -> 15 min lockout (tracked for unknown names
  *    too, so lockouts don't reveal which accounts exist)
+ *
+ * Password and code checks are slow (scrypt) and asynchronous, so failures are
+ * only known after a while: attempts still running count against the limits
+ * too (beginLoginAttempt), or a burst of parallel guesses would all be checked
+ * before the first failure is recorded.
  */
-const ipFailures = new Map<string, { count: number; blockedUntil: number; last: number }>();
-const accountFailures = new Map<string, { count: number; blockedUntil: number; last: number }>();
+interface FailureEntry {
+  count: number;
+  blockedUntil: number;
+  last: number;
+  /** Attempts started (beginLoginAttempt) and not finished yet. */
+  inFlight: number;
+}
+const ipFailures = new Map<string, FailureEntry>();
+const accountFailures = new Map<string, FailureEntry>();
 const ACCOUNT_LOCK_MS = 15 * 60_000;
+const MAX_FAILURES = 5;
+/** Retry delay given when the running attempts already use up what the limits allow. */
+const BUSY_RETRY_MS = 5_000;
+
+const newEntry = (now: number): FailureEntry => ({ count: 0, blockedUntil: 0, last: now, inFlight: 0 });
+
+/** The account's entry, its count reset once the lock window has passed. */
+function accountEntry(name: string, now: number): FailureEntry {
+  const entry = accountFailures.get(name) ?? newEntry(now);
+  if (now - entry.last > ACCOUNT_LOCK_MS && entry.inFlight === 0) entry.count = 0;
+  accountFailures.set(name, entry);
+  return entry;
+}
 
 /** `username` null: an attempt that names no account (passwordless passkey), throttled per IP only. */
 export function loginBlockedFor(ip: string, username: string | null): number {
@@ -472,44 +533,83 @@ export function loginBlockedFor(ip: string, username: string | null): number {
   return Math.max(0, a - now, b - now);
 }
 
+/**
+ * Start a password or code check: returns 0 and reserves the attempt, or the
+ * milliseconds to wait. An attempt in progress counts as a failure until it
+ * ends, so no more checks run at once than failures are left before a
+ * lockout (one at a time for an IP past its first lockout). Every 0 must be
+ * followed by endLoginAttempt (try/finally), after recordLoginFailure or
+ * clearLoginFailures.
+ */
+export function beginLoginAttempt(ip: string, username: string | null): number {
+  const blocked = loginBlockedFor(ip, username);
+  if (blocked > 0) return blocked;
+  const now = Date.now();
+  const ipEntry = ipFailures.get(ip) ?? newEntry(now);
+  if (ipEntry.inFlight >= Math.max(1, MAX_FAILURES - ipEntry.count)) return BUSY_RETRY_MS;
+  const acct = username === null ? null : accountEntry(username.toLowerCase(), now);
+  if (acct && acct.inFlight >= MAX_FAILURES - acct.count) return BUSY_RETRY_MS;
+  ipEntry.inFlight += 1;
+  ipEntry.last = now;
+  ipFailures.set(ip, ipEntry);
+  if (acct) {
+    acct.inFlight += 1;
+    acct.last = now;
+  }
+  return 0;
+}
+
+/** The attempt that beginLoginAttempt reserved is over. */
+export function endLoginAttempt(ip: string, username: string | null) {
+  const release = (entry: FailureEntry | undefined) => {
+    if (entry) entry.inFlight = Math.max(0, entry.inFlight - 1);
+  };
+  release(ipFailures.get(ip));
+  if (username !== null) release(accountFailures.get(username.toLowerCase()));
+}
+
 /** Returns true when this failure triggered a new lockout. */
 export function recordLoginFailure(ip: string, username: string | null): boolean {
   const now = Date.now();
-  const ipEntry = ipFailures.get(ip) ?? { count: 0, blockedUntil: 0, last: now };
+  const ipEntry = ipFailures.get(ip) ?? newEntry(now);
   ipEntry.count += 1;
   ipEntry.last = now;
   let locked = false;
-  if (ipEntry.count >= 5) {
-    ipEntry.blockedUntil = now + Math.min(15 * 60_000, 30_000 * 2 ** (ipEntry.count - 5));
+  if (ipEntry.count >= MAX_FAILURES) {
+    ipEntry.blockedUntil = now + Math.min(15 * 60_000, 30_000 * 2 ** (ipEntry.count - MAX_FAILURES));
     locked = true;
   }
   ipFailures.set(ip, ipEntry);
   if (username === null) return locked;
 
-  const name = username.toLowerCase();
-  const acct = accountFailures.get(name) ?? { count: 0, blockedUntil: 0, last: now };
-  if (now - acct.last > ACCOUNT_LOCK_MS) acct.count = 0;
+  const acct = accountEntry(username.toLowerCase(), now);
   acct.count += 1;
   acct.last = now;
-  if (acct.count >= 5) {
+  if (acct.count >= MAX_FAILURES) {
     acct.blockedUntil = now + ACCOUNT_LOCK_MS;
     acct.count = 0;
     locked = true;
   }
-  accountFailures.set(name, acct);
   return locked;
 }
 
+/** After a successful sign-in: the counts go, attempts still running stay counted. */
 export function clearLoginFailures(ip: string, username: string | null) {
-  ipFailures.delete(ip);
-  if (username !== null) accountFailures.delete(username.toLowerCase());
+  const clear = (map: Map<string, FailureEntry>, key: string) => {
+    const entry = map.get(key);
+    if (!entry) return;
+    if (entry.inFlight > 0) Object.assign(entry, { count: 0, blockedUntil: 0 });
+    else map.delete(key);
+  };
+  clear(ipFailures, ip);
+  if (username !== null) clear(accountFailures, username.toLowerCase());
 }
 
 /** Drop stale throttle entries so the maps can't grow without bound. */
 export function pruneLoginFailures() {
   const cutoff = Date.now() - ACCOUNT_LOCK_MS;
   for (const map of [ipFailures, accountFailures]) {
-    for (const [key, e] of map) if (e.last < cutoff && e.blockedUntil < Date.now()) map.delete(key);
+    for (const [key, e] of map) if (e.last < cutoff && e.blockedUntil < Date.now() && e.inFlight === 0) map.delete(key);
   }
 }
 

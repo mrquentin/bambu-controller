@@ -3,7 +3,7 @@ import type { FastifyRequest } from 'fastify';
 import { ROLES, type Role, type SessionUser } from '../shared/api.ts';
 import { ACCOUNT, EMAIL_PATTERN } from '../shared/forms.ts';
 import { audit } from './audit.ts';
-import { findUser, loginTaken, setRole } from './auth.ts';
+import { findUser, loginTaken, restoreGroupAccess, revokeGroupAccess, setRole } from './auth.ts';
 import { config, type ProxyAuthConfig } from './config.ts';
 import { db, isUniqueViolation } from './db.ts';
 
@@ -116,7 +116,7 @@ async function createAccount(request: FastifyRequest, s: ProxyAuthConfig, userna
   const email = await usableEmail(headerValue(request, s.emailHeader));
   try {
     await db.run(
-      'INSERT INTO users (username, password_hash, role, email, created_at) VALUES (?, ?, ?, ?, ?)',
+      'INSERT INTO users (username, password_hash, role, email, created_at, proxy_managed) VALUES (?, ?, ?, ?, ?, 1)',
       username,
       NO_PASSWORD,
       role,
@@ -133,47 +133,99 @@ async function createAccount(request: FastifyRequest, s: ProxyAuthConfig, userna
   return { id: row.id, username: row.username, role: row.role, email: row.email };
 }
 
+/** What the proxy's header did to a request: nothing (not from a trusted proxy, or no header), signed it in, or refused it. */
+export type ProxyOutcome = 'none' | 'ok' | 'refused';
+
 /**
- * Sign the request in from the proxy's header, when it comes from a trusted
- * proxy and names an account (or one may be created). Returns false to fall
- * back to the session cookie.
+ * The groups gate (AUTH_PROXY_GROUPS_HEADER): the role the user's groups give,
+ * null when the gate refuses them, undefined without groups. A refused account
+ * that the proxy manages loses its sessions and API tokens and can't sign in
+ * another way until the groups let it in again (revokeGroupAccess).
  */
-export async function authenticateByProxy(request: FastifyRequest): Promise<boolean> {
+async function groupGate(request: FastifyRequest, s: ProxyAuthConfig, name: string): Promise<Role | null | undefined> {
+  if (!s.groupsHeader) return undefined;
+  const role = roleFromGroups(splitGroups(headerValue(request, s.groupsHeader)), s.roleGroups);
+  if (role) return role;
+  await auditOnce(request, `nogroup|${name}`, {
+    action: 'auth.proxy_login',
+    outcome: 'blocked',
+    username: name.slice(0, 64),
+    detail: { reason: 'in none of the AUTH_PROXY_*_GROUPS' },
+  });
+  const row = name.length <= ACCOUNT.email.maxLength ? await findUser(name) : undefined;
+  if (row?.proxy_managed && (await revokeGroupAccess(row.id))) {
+    await audit(request, { action: 'user.access_revoked', username: row.username, detail: { target: row.username, source: 'proxy groups' } });
+  }
+  return null;
+}
+
+/** The trusted proxy's user name for this request; null when the header is absent or not from a trusted proxy. */
+async function proxyUserName(request: FastifyRequest, s: ProxyAuthConfig): Promise<string | null> {
+  const name = headerValue(request, s.header);
+  if (!name) return null;
+  const peer = socketAddress(request);
+  if (isTrustedProxy(peer)) return name;
+  // Audited (and so logged) once per address and window: a client can repeat it at will.
+  await auditOnce(request, `untrusted|${peer}`, {
+    action: 'auth.proxy_login',
+    outcome: 'blocked',
+    username: name.slice(0, 64),
+    detail: { reason: 'untrusted address', peer },
+  });
+  return null;
+}
+
+/**
+ * For a request with an API token: true when the trusted proxy names a user
+ * that its groups refuse. The token alone decides who the request acts as, but
+ * the proxy's verdict still applies to requests that pass through it.
+ */
+export async function proxyRefusesBearer(request: FastifyRequest): Promise<boolean> {
   const s = settings()?.config;
   if (!s) return false;
-  const name = headerValue(request, s.header);
-  if (!name) return false;
-  const peer = socketAddress(request);
-  if (!isTrustedProxy(peer)) {
-    // Audited (and so logged) once per address and window: a client can repeat it at will.
-    await auditOnce(request, `untrusted|${peer}`, {
-      action: 'auth.proxy_login',
-      outcome: 'blocked',
-      username: name.slice(0, 64),
-      detail: { reason: 'untrusted address', peer },
-    });
-    return false;
-  }
+  const name = await proxyUserName(request, s);
+  return name !== null && (await groupGate(request, s, name)) === null;
+}
 
-  let role: Role | null = null;
-  if (s.groupsHeader) {
-    role = roleFromGroups(splitGroups(headerValue(request, s.groupsHeader)), s.roleGroups);
-    if (!role) {
-      await auditOnce(request, `nogroup|${name}`, {
-        action: 'auth.proxy_login',
-        outcome: 'blocked',
-        username: name.slice(0, 64),
-        detail: { reason: 'in none of the AUTH_PROXY_*_GROUPS' },
-      });
-      return false;
-    }
-  }
+/**
+ * Sign the request in from the proxy's header, when it comes from a trusted
+ * proxy and names an account (or one may be created). 'none' falls back to the
+ * session cookie. 'refused' means the trusted proxy named someone who may not
+ * come in (in none of the groups, unknown, withdrawn): the request is refused,
+ * never signed in with a session cookie sent along.
+ */
+export async function authenticateByProxy(request: FastifyRequest): Promise<ProxyOutcome> {
+  const s = settings()?.config;
+  if (!s) return 'none';
+  const name = await proxyUserName(request, s);
+  if (name === null) return 'none';
+  const peer = socketAddress(request);
+
+  const role = await groupGate(request, s, name);
+  if (role === null) return 'refused';
 
   const row = name.length <= ACCOUNT.email.maxLength ? await findUser(name) : undefined;
   let user: SessionUser | null;
+  let managed: boolean;
   if (row) {
+    managed = !!row.proxy_managed;
+    if (row.access_revoked_at !== null) {
+      // Withdrawn by the groups of the proxy (which now let it in) or of the OIDC provider (still in force).
+      if (!managed) {
+        await auditOnce(request, `revoked|${row.id}`, {
+          action: 'auth.proxy_login',
+          outcome: 'blocked',
+          username: row.username,
+          detail: { reason: 'access withdrawn by identity-provider groups' },
+        });
+        return 'refused';
+      }
+      await restoreGroupAccess(row.id);
+      await audit(request, { action: 'user.access_restored', username: row.username, detail: { target: row.username, source: 'proxy groups' } });
+    }
     user = { id: row.id, username: row.username, role: row.role, email: row.email };
   } else if (s.autoCreate) {
+    managed = true;
     user = await createAccount(request, s, name, role ?? s.defaultRole);
   } else {
     await auditOnce(request, `unknown|${name}`, {
@@ -182,12 +234,14 @@ export async function authenticateByProxy(request: FastifyRequest): Promise<bool
       username: name.slice(0, 64),
       detail: { reason: 'no such account (AUTH_PROXY_AUTO_CREATE is off)' },
     });
-    return false;
+    return 'refused';
   }
-  if (!user) return false;
+  if (!user) return 'refused';
 
-  // With groups, the proxy decides the role (the last admin is never demoted).
-  if (role && role !== user.role && (await setRole(user.id, role))) {
+  // With groups, the proxy decides the role of the accounts it manages (the
+  // last admin is never demoted). Accounts made another way (an invitation, an
+  // admin) keep the role an admin gave them, whatever name the proxy sends.
+  if (role && managed && role !== user.role && (await setRole(user.id, role))) {
     await audit(request, { action: 'user.role_change', username: user.username, detail: { target: user.username, from: user.role, to: role, source: 'proxy groups' } });
     user = { ...user, role };
   }
@@ -195,5 +249,5 @@ export async function authenticateByProxy(request: FastifyRequest): Promise<bool
   request.user = user;
   request.proxyAuth = true;
   await auditOnce(request, `ok|${user.id}|${peer}`, { action: 'auth.proxy_login', detail: { via: s.header } });
-  return true;
+  return 'ok';
 }

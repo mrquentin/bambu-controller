@@ -53,6 +53,18 @@ describe('configuration from environment variables', () => {
     assert.equal(c.cookieSecure, true);
   });
 
+  it('trusts only the named proxies in X-Forwarded-For (TRUST_PROXY)', () => {
+    assert.equal(loadConfig({}).trustProxy, false);
+    assert.equal(loadConfig({ TRUST_PROXY: 'false' }).trustProxy, false);
+    // true: the one proxy in front of the app, never every hop (any client could pick its IP).
+    assert.equal(loadConfig({ TRUST_PROXY: 'true' }).trustProxy, 1);
+    assert.equal(loadConfig({ TRUST_PROXY: '2' }).trustProxy, 2);
+    assert.deepEqual(loadConfig({ TRUST_PROXY: '172.18.0.0/16, 10.0.0.5' }).trustProxy, ['172.18.0.0/16', '10.0.0.5/32']);
+    assert.throws(() => loadConfig({ TRUST_PROXY: '0' }), /Invalid TRUST_PROXY/);
+    assert.throws(() => loadConfig({ TRUST_PROXY: 'yes' }), /Invalid TRUST_PROXY entry/);
+    assert.throws(() => loadConfig({ TRUST_PROXY: '0.0.0.0/0' }), /TRUST_PROXY must not trust every address/);
+  });
+
   it('rejects invalid numbers instead of silently using 0', () => {
     assert.throws(() => loadConfig({ PORT: 'abc' }), /Invalid PORT/);
     assert.throws(() => loadConfig({ SESSION_IDLE_HOURS: '0' }), /Invalid SESSION_IDLE_HOURS/);

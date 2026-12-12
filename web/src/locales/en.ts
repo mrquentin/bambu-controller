@@ -857,6 +857,10 @@ export const en = {
   'users.ssoBadge': 'SSO',
   'users.twoFactorMissing': '2FA missing',
   'users.twoFactorMissingHint': 'Two-factor authentication is required for this role: they must set it up at their next sign-in.',
+  'users.accessRevoked': 'Access withdrawn',
+  'users.accessRevokedHint': 'The sign-in provider’s groups refused this account: its sessions and API tokens were removed, and it can’t sign in until the groups let it in again or you restore its access.',
+  'users.restoreAccess': 'Restore access',
+  'users.accessRestored': '{name} can sign in again',
   'link.resetSignIn': 'Password changed. Sign in with it, then confirm with your second factor.',
 
   // Filament, costs, print preview, timelapses, navigation dock

@@ -1,7 +1,7 @@
 import { PROJECT_FILE } from '../../shared/files.ts';
 import { HttpError } from '../http-error.ts';
 import { safeRemotePath } from './ftps.ts';
-import { parseSliceInfo, type JobFileStore, type SlicedPlate } from './job-objects.ts';
+import { MAX_SLICE_INFO, parseSliceInfo, type JobFileStore, type SlicedPlate } from './job-objects.ts';
 import { readZipDirectory, readZipEntry, ZipError, type RangeSource, type ZipEntry } from './zip.ts';
 
 /**
@@ -11,7 +11,6 @@ import { readZipDirectory, readZipEntry, ZipError, type RangeSource, type ZipEnt
  * Used by the print preview and by job usage (job-usage.ts).
  */
 
-const MAX_SLICE_INFO = 2 * 1024 * 1024;
 const MAX_IMAGE = 4 * 1024 * 1024;
 const MAX_ARCHIVE = 2 * 1024 * 1024 * 1024;
 

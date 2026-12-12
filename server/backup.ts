@@ -56,7 +56,7 @@ const KEY_CHECK_LABEL = 'bambu-controller backup key check';
 // ---------------------------------------------------------------- tables
 
 /**
- * The columns a backup carries, per table, as of schema 8. A migration that
+ * The columns a backup carries, per table, as of schema 9. A migration that
  * adds or changes a column must update this list too, and keep backups from
  * older schemas (down to MIN_BACKUP_SCHEMA) restorable: fill the new column's
  * default for them before validating, and a new table sets `since` (test/backup-api.test.ts).
@@ -66,8 +66,10 @@ interface Column {
   kind: Kind;
   /** Allowed values (strings). */
   values?: readonly string[];
-  /** First schema version with this column: older backups restore it as NULL. */
+  /** First schema version with this column: older backups restore it as NULL, or as `missing` gives it. */
   since?: number;
+  /** The value of a column (`since`) that an older backup doesn't have, from the rest of its row. */
+  missing?: (row: Record<string, unknown>) => unknown;
 }
 interface Table {
   name: string;
@@ -102,6 +104,10 @@ const TABLES = {
       totp_enabled_at: { kind: 'int?', since: 5 },
       // WebAuthn user handle (random): passkeys store it, so it must not change.
       webauthn_id: { kind: 'str?', since: 6 },
+      // Withdrawn by identity-provider groups (auth.ts revokeGroupAccess).
+      access_revoked_at: { kind: 'int?', since: 9 },
+      // Made by the reverse proxy, which then sets its role from groups; as migration 9 guesses it for older backups.
+      proxy_managed: { kind: 'int', since: 9, missing: (row) => (row.password_hash === NO_PASSWORD ? 1 : 0) },
     },
     check: (row) => {
       const hash = String(row.password_hash);
@@ -586,7 +592,7 @@ function validRow(table: Table, value: unknown, where: string, schemaVersion: nu
   const row = exactKeys(value, present, where);
   for (const [name, column] of Object.entries(table.columns)) {
     if (!present.includes(name)) {
-      row[name] = null;
+      row[name] = column.missing ? column.missing(row) : null;
       continue;
     }
     const v = row[name];

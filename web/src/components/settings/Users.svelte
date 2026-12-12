@@ -35,6 +35,17 @@
     load();
   }
 
+  /** Setting the account's role again gives back the access its identity provider's groups withdrew. */
+  async function restoreAccess(u: UserInfo) {
+    try {
+      await api(`/api/users/${u.id}/role`, { method: 'PUT', body: { role: u.role } });
+      toast(t('users.accessRestored', { name: u.username }), 'success');
+    } catch (err) {
+      toastError(err);
+    }
+    load();
+  }
+
   async function createReset(u: UserInfo, send: boolean) {
     const ok = await confirmAction({
       title: send ? t('users.confirmEmailResetTitle', { name: u.username }) : t('users.confirmResetTitle', { name: u.username }),
@@ -126,6 +137,7 @@
             {#if u.passkeys}<span class="badge plain tone-ok" title={t('passkeys.title')}>{t('users.passkeysBadge', { count: u.passkeys })}</span>{/if}
             {#if u.sso}<span class="badge plain" title={t('sso.title')}>{t('users.ssoBadge')}</span>{/if}
             {#if u.twoFactorMissing}<span class="badge plain tone-warn" title={t('users.twoFactorMissingHint')}>{t('users.twoFactorMissing')}</span>{/if}
+            {#if u.accessRevoked}<span class="badge plain tone-warn" title={t('users.accessRevokedHint')}>{t('users.accessRevoked')}</span>{/if}
             {#if editing?.id === u.id}
               <form class="row email-edit" onsubmit={(e) => saveEmail(e, u)}>
                 <input
@@ -164,6 +176,7 @@
           </td>
           <td class="actions">
             {#if u.id !== user.id}
+              {#if u.accessRevoked}<button class="small" onclick={() => restoreAccess(u)}>{t('users.restoreAccess')}</button>{/if}
               {#if session.mail && u.email}
                 <button class="small" onclick={() => createReset(u, true)}>{t('users.emailReset')}</button>
               {/if}

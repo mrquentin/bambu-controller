@@ -103,5 +103,9 @@ export interface UserRow {
   role: Role;
   email: string | null;
   created_at: number;
+  /** When identity-provider groups refused the account (migration 9); null when it has access. */
+  access_revoked_at: number | null;
+  /** 1 when the reverse proxy created the account and its groups decide the role. */
+  proxy_managed: number;
 }
 export { isUniqueViolation } from './database/types.ts';

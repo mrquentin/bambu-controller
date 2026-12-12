@@ -35,7 +35,9 @@ import {
   listAccountLinks,
   listSessions,
   listUsers,
-  loginBlockedFor,
+  ACCESS_WITHDRAWN,
+  beginLoginAttempt,
+  endLoginAttempt,
   loginTaken,
   passwordProblem,
   recentSelfServiceReset,
@@ -44,6 +46,7 @@ import {
   revokeSession,
   setEmail,
   setPassword,
+  restoreGroupAccess,
   setRole,
   setSessionCookie,
   userCount,
@@ -351,29 +354,39 @@ export async function authRoutes(app: FastifyInstance) {
     const user = await findUserByLogin(login);
     // Throttle per account, however it is named (username or email).
     const username = user?.username ?? login;
-    const blocked = loginBlockedFor(request.ip, username);
+    const blocked = beginLoginAttempt(request.ip, username);
     if (blocked > 0) {
       await audit(request, { action: 'auth.login', outcome: 'blocked', username });
       return reply
         .code(429)
         .send({ error: `Too many failed attempts. Try again in ${Math.ceil(blocked / 60_000)} min.` });
     }
-    const ok = await verifyPassword(password, user?.password_hash ?? (await dummyPasswordHash()));
-    if (!user || !ok) {
-      const locked = recordLoginFailure(request.ip, username);
-      await audit(request, { action: 'auth.login', outcome: 'failure', username, detail: locked ? { lockout: true } : undefined });
-      return reply.code(401).send({ error: 'Invalid username or password' });
+    try {
+      const ok = await verifyPassword(password, user?.password_hash ?? (await dummyPasswordHash()));
+      if (!user || !ok) {
+        const locked = recordLoginFailure(request.ip, username);
+        await audit(request, { action: 'auth.login', outcome: 'failure', username, detail: locked ? { lockout: true } : undefined });
+        return reply.code(401).send({ error: 'Invalid username or password' });
+      }
+      if (user.access_revoked_at !== null) {
+        // The identity provider's groups refused the account: the password can't get around them.
+        clearLoginFailures(request.ip, username);
+        await audit(request, { action: 'auth.login', outcome: 'blocked', username: user.username, detail: { reason: 'access withdrawn' } });
+        return reply.code(403).send({ error: ACCESS_WITHDRAWN });
+      }
+      if (await hasSecondFactor(user.id)) {
+        // The password was right; the session waits for the second factor.
+        const { token, expiresAt } = await createLoginChallenge(user.id);
+        await audit(request, { action: 'auth.login_password', username: user.username, detail: { next: '2fa' } });
+        return { twoFactor: true, challenge: token, expiresAt, methods: await secondFactorMethods(user.id) };
+      }
+      clearLoginFailures(request.ip, username);
+      setSessionCookie(reply, await createSession(user.id, request));
+      await audit(request, { action: 'auth.login', username: user.username });
+      return { ok: true };
+    } finally {
+      endLoginAttempt(request.ip, username);
     }
-    if (await hasSecondFactor(user.id)) {
-      // The password was right; the session waits for the second factor.
-      const { token, expiresAt } = await createLoginChallenge(user.id);
-      await audit(request, { action: 'auth.login_password', username: user.username, detail: { next: '2fa' } });
-      return { twoFactor: true, challenge: token, expiresAt, methods: await secondFactorMethods(user.id) };
-    }
-    clearLoginFailures(request.ip, username);
-    setSessionCookie(reply, await createSession(user.id, request));
-    await audit(request, { action: 'auth.login', username: user.username });
-    return { ok: true };
   });
 
   /**
@@ -392,32 +405,36 @@ export async function authRoutes(app: FastifyInstance) {
         await audit(request, { action: 'auth.login_2fa', outcome: 'failure', username: null, detail: { reason: 'expired or unknown challenge' } });
         return reply.code(401).send({ error: CHALLENGE_EXPIRED });
       }
-      const blocked = loginBlockedFor(request.ip, user.username);
+      const blocked = beginLoginAttempt(request.ip, user.username);
       if (blocked > 0) {
         await audit(request, { action: 'auth.login_2fa', outcome: 'blocked', username: user.username });
         return reply.code(429).send({ error: `Too many failed attempts. Try again in ${Math.ceil(blocked / 60_000)} min.` });
       }
-      const check = await checkSecondFactor(user.id, request.body, 'second-factor', challenge.tokenHash);
-      if (!check.ok) {
-        const locked = recordLoginFailure(request.ip, user.username);
-        const attemptsLeft = await recordChallengeFailure(challenge.tokenHash);
-        await audit(request, {
-          action: 'auth.login_2fa',
-          outcome: 'failure',
-          username: user.username,
-          detail: { attemptsLeft, ...(check.passkey ? { passkey: check.passkey } : {}), ...(locked ? { lockout: true } : {}) },
-        });
-        if (attemptsLeft === 0) return reply.code(401).send({ error: 'Too many wrong codes, enter your password again' });
-        return reply.code(400).send({ error: check.reason === 'passkey' ? 'The passkey could not be verified' : CODE_INVALID });
+      try {
+        const check = await checkSecondFactor(user.id, request.body, 'second-factor', challenge.tokenHash);
+        if (!check.ok) {
+          const locked = recordLoginFailure(request.ip, user.username);
+          const attemptsLeft = await recordChallengeFailure(challenge.tokenHash);
+          await audit(request, {
+            action: 'auth.login_2fa',
+            outcome: 'failure',
+            username: user.username,
+            detail: { attemptsLeft, ...(check.passkey ? { passkey: check.passkey } : {}), ...(locked ? { lockout: true } : {}) },
+          });
+          if (attemptsLeft === 0) return reply.code(401).send({ error: 'Too many wrong codes, enter your password again' });
+          return reply.code(400).send({ error: check.reason === 'passkey' ? 'The passkey could not be verified' : CODE_INVALID });
+        }
+        const { method } = check;
+        if (!await consumeLoginChallenge(challenge.tokenHash)) return reply.code(401).send({ error: CHALLENGE_EXPIRED });
+        clearLoginFailures(request.ip, user.username);
+        setSessionCookie(reply, await createSession(user.id, request, '2fa'));
+        const detail: Record<string, unknown> = { method };
+        if (method === 'recovery') detail.recoveryCodesLeft = (await twoFactorStatus(user.id)).recoveryCodesLeft;
+        await audit(request, { action: 'auth.login', username: user.username, detail });
+        return { ok: true };
+      } finally {
+        endLoginAttempt(request.ip, user.username);
       }
-      const { method } = check;
-      if (!await consumeLoginChallenge(challenge.tokenHash)) return reply.code(401).send({ error: CHALLENGE_EXPIRED });
-      clearLoginFailures(request.ip, user.username);
-      setSessionCookie(reply, await createSession(user.id, request, '2fa'));
-      const detail: Record<string, unknown> = { method };
-      if (method === 'recovery') detail.recoveryCodesLeft = (await twoFactorStatus(user.id)).recoveryCodesLeft;
-      await audit(request, { action: 'auth.login', username: user.username, detail });
-      return { ok: true };
     },
   );
 
@@ -737,9 +754,14 @@ export async function accountRoutes(app: FastifyInstance) {
       const target = await getUser(id);
       if (!target) return reply.code(404).send({ error: 'User not found' });
       const { role } = request.body;
-      if (role === target.role) return { ok: true };
-      if (!await setRole(id, role)) return reply.code(409).send({ error: 'At least one administrator is required' });
-      await audit(request, { action: 'user.role_change', detail: { target: target.username, from: target.role, to: role } });
+      // Setting the role also gives back an access the identity provider's groups withdrew.
+      const revoked = target.access_revoked_at !== null;
+      if (role === target.role && !revoked) return { ok: true };
+      if (role !== target.role) {
+        if (!await setRole(id, role)) return reply.code(409).send({ error: 'At least one administrator is required' });
+        await audit(request, { action: 'user.role_change', detail: { target: target.username, from: target.role, to: role } });
+      }
+      if (revoked && await restoreGroupAccess(id)) await audit(request, { action: 'user.access_restored', detail: { target: target.username } });
       return { ok: true };
     },
   );
