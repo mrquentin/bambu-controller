@@ -38,13 +38,13 @@ test.describe('printer page', () => {
     await expect(page).toHaveURL(new RegExp(`#/printer/${printerId}/files$`));
 
     const files = card(page, 'Files');
-    await files.getByRole('button', { name: /cache/ }).first().click();
+    await files.getByRole('button', { name: 'cache', exact: true }).click();
     await expect(files.getByText('Benchy.gcode.3mf')).toBeVisible();
     await expect(files.getByRole('button', { name: 'Print', exact: true })).toBeVisible();
 
     // Back to the root; wait for its listing (uploads go to the folder shown).
-    await files.getByRole('button', { name: '/', exact: true }).click();
-    await expect(files.getByRole('button', { name: /📁 cache/ })).toBeVisible();
+    await files.getByRole('navigation', { name: 'Folder' }).getByRole('button', { name: 'Storage', exact: true }).click();
+    await expect(files.getByRole('button', { name: 'cache', exact: true })).toBeVisible();
     await files.getByLabel('Upload').setInputFiles({
       name: 'e2e-cube.gcode',
       mimeType: 'text/plain',

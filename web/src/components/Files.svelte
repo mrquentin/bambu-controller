@@ -7,14 +7,22 @@
   import { t } from '../lib/i18n.svelte';
   import { confirmAction } from '../lib/confirm.svelte';
   import { can } from '../lib/session.svelte';
-  import { Selection, rowClickSelects } from '../lib/selection.svelte';
+  import { Selection } from '../lib/selection.svelte';
   import { moveToLibrary as moveFilesToLibrary } from '../lib/library-move';
+  import EmptyState from './EmptyState.svelte';
+  import FileTable from './FileTable.svelte';
+  import Icon from './Icon.svelte';
+  import IconButton from './IconButton.svelte';
   import MediaViewer from './MediaViewer.svelte';
+  import PathCrumbs from './PathCrumbs.svelte';
   import PrintDialog from './PrintDialog.svelte';
+  import Segmented from './Segmented.svelte';
+  import UploadButton from './UploadButton.svelte';
 
   let { printerId, online }: { printerId: number; online: boolean } = $props();
 
-  const SHORTCUTS = { printer: ['/', '/cache', '/model', '/timelapse'], library: [LIBRARY_PRINTS, LIBRARY_TIMELAPSES] };
+  /** Folders to jump to, from the "Go to" menu. */
+  const SHORTCUTS = { printer: ['/cache', '/model', '/timelapse'], library: [LIBRARY_PRINTS, LIBRARY_TIMELAPSES] };
 
   /** The printer's storage, or the library: files kept on this server (any printer can print them). */
   let source = $state<'printer' | 'library'>('printer');
@@ -45,11 +53,6 @@
     null,
   );
 
-  function rowClick(event: MouseEvent, f: RemoteFile) {
-    if (f.isDirectory || !rowClickSelects(event)) return;
-    selection.click(f.name, selectable, event);
-  }
-
   const mediaFiles = $derived(shown.filter((f) => !f.isDirectory && mediaOf(f.name)).map((f) => f.name));
   let viewerIndex = $state<number | null>(null);
   const openViewer = (name: string) => (viewerIndex = mediaFiles.indexOf(name));
@@ -77,11 +80,22 @@
     }
   }
 
-  function up() {
-    const parts = path.split('/').filter(Boolean);
-    parts.pop();
-    load(`/${parts.join('/')}`);
-  }
+  /** The library's two folders have names; printer folders are shown as they are. */
+  const folderLabel = (dir: string) =>
+    dir === LIBRARY_PRINTS ? t('library.prints') : dir === LIBRARY_TIMELAPSES ? t('library.timelapses') : (dir.split('/').pop() ?? dir);
+
+  /** The path as breadcrumbs, from the root (the printer's storage, or the library). */
+  const crumbs = $derived([
+    { label: library ? t('files.library') : t('files.root'), path: '/' },
+    ...path
+      .split('/')
+      .filter(Boolean)
+      .map((name, i, all) => {
+        const at = `/${all.slice(0, i + 1).join('/')}`;
+        return { label: library ? folderLabel(at) : name, path: at };
+      }),
+  ]);
+  const shortcuts = $derived(SHORTCUTS[source].filter((dir) => dir !== path));
 
   function switchTo(next: 'printer' | 'library') {
     if (next === source) return;
@@ -173,10 +187,7 @@
     }
   }
 
-  async function upload(event: Event) {
-    const input = event.target as HTMLInputElement;
-    const file = input.files?.[0];
-    if (!file) return;
+  async function upload([file]: File[]) {
     uploading = true;
     try {
       const body = new FormData();
@@ -188,48 +199,61 @@
       toastError(err);
     } finally {
       uploading = false;
-      input.value = '';
     }
   }
 
 </script>
 
-<section class="card stack">
+<section class="card stack files">
   <header style="margin:0">
-    <h2>{t('files.title')}</h2>
+    <div class="title">
+      <h2>{t('files.title')}</h2>
+      <!-- The library can also be browsed here, to print its files on this printer. -->
+      <Segmented
+        label={t('files.source')}
+        value={source}
+        onchange={switchTo}
+        options={[
+          { value: 'printer', label: t('files.onPrinter') },
+          { value: 'library', label: t('files.library'), title: t('files.libraryHint') },
+        ]}
+      />
+    </div>
     <div class="row">
       <!-- Disabled while a folder loads: `path` only switches once its listing arrives. -->
-      <div class="segmented" role="group" aria-label={t('files.source')}>
-        <button class="small" class:active={!library} aria-pressed={!library} onclick={() => switchTo('printer')}>{t('files.onPrinter')}</button>
-        <button class="small" class:active={library} aria-pressed={library} onclick={() => switchTo('library')} title={t('files.libraryHint')}>{t('files.library')}</button>
-      </div>
       {#if can('operator') && canUpload}
-        <label class="btn small" class:disabled={!reachable || uploading || loading}>
-          {uploading ? t('files.uploading') : t('files.upload')}
-          <input type="file" hidden accept={library ? '.3mf,.gcode' : undefined} onchange={upload} disabled={!reachable || uploading || loading} />
-        </label>
+        <UploadButton accept={library ? '.3mf,.gcode' : undefined} busy={uploading} disabled={!reachable || loading} onfiles={upload} />
       {/if}
-      <button class="small" onclick={() => load()} disabled={!reachable || loading}>
-        {loading ? t('common.loading') : t('common.reload')}
-      </button>
+      <IconButton icon="refresh" label={loading ? t('common.loading') : t('common.reload')} onclick={() => load()} disabled={!reachable || loading} />
     </div>
   </header>
 
   {#if files === null && loading}
     <div class="muted small">{library ? t('common.loading') : t('files.connecting')}</div>
   {:else if files === null && !reachable}
-    <div class="muted small">{t('files.offline')}</div>
+    <EmptyState icon="printer" title={t('files.offline')} compact />
   {/if}
 
   {#if files !== null || error}
-    <div class="row">
-      {#each SHORTCUTS[source] as dir}
-        <button class="small" class:active={path === dir} onclick={() => load(dir)} disabled={!reachable}>{dir}</button>
-      {/each}
-    </div>
-    <div class="row small">
-      {#if path !== '/'}<button class="small ghost" onclick={up} title={t('files.parent')} aria-label={t('files.parent')}>↑</button>{/if}
-      <code>{path}</code>
+    <div class="pathbar">
+      <PathCrumbs label={t('library.location')} icon={library ? 'library' : 'home'} {crumbs} disabled={!reachable} onnavigate={(dir) => load(dir)} />
+      <span class="spacer"></span>
+      {#if shortcuts.length}
+        <select
+          class="goto"
+          aria-label={t('files.goTo')}
+          disabled={!reachable}
+          value=""
+          onchange={(e) => {
+            const dir = e.currentTarget.value;
+            e.currentTarget.value = '';
+            if (dir) load(dir);
+          }}
+        >
+          <option value="" disabled>{t('files.goTo')}</option>
+          {#each shortcuts as dir (dir)}<option value={dir}>{library ? folderLabel(dir) : dir}</option>{/each}
+        </select>
+      {/if}
     </div>
   {/if}
 
@@ -261,7 +285,7 @@
           </button>
         {/if}
         {#if can('operator')}
-          <button class="small danger" onclick={deleteSelected} disabled={!reachable}>{t('common.delete')}</button>
+          <button class="small danger" onclick={deleteSelected} disabled={!reachable}><Icon name="trash" size={16} />{t('common.delete')}</button>
         {/if}
         <button class="small ghost" onclick={() => selection.clear()}>{t('files.clearSelection')}</button>
       {:else}
@@ -270,70 +294,45 @@
     </div>
   {/if}
 
-  {#if files && files.length === 0}
-    <div class="muted small">{t('files.emptyFolder')}</div>
-  {:else if files && shown.length === 0}
+  {#if files && files.length > 0 && shown.length === 0}
     <div class="muted small">{t('files.noMatch')}</div>
   {:else if files}
-    <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_static_element_interactions -->
-    <div class="table-wrap" tabindex="0" onkeydown={selection.keys(() => selectable)}>
-      <table>
-        <thead>
-          <tr>
-            <th class="check">
-              <input
-                type="checkbox"
-                aria-label={t('files.selectAll')}
-                checked={selectable.length > 0 && selectedFiles.length === selectable.length}
-                indeterminate={selectedFiles.length > 0 && selectedFiles.length < selectable.length}
-                disabled={selectable.length === 0 || bulk !== null}
-                onchange={() => (selectedFiles.length === selectable.length ? selection.clear() : selection.all(selectable))}
-              />
-            </th>
-            <th colspan="3" class="muted small">{t('files.name')}</th>
-          </tr>
-        </thead>
-        <tbody>
-          {#each shown as f (f.name)}
-            {@const picked = !f.isDirectory && selection.has(f.name)}
-            <tr class:selected={picked} onclick={(e) => rowClick(e, f)} onmousedown={(e) => e.shiftKey && e.preventDefault()}>
-              <td class="check">
-                {#if !f.isDirectory}
-                  <input type="checkbox" checked={picked} disabled={bulk !== null} aria-label={t('files.selectOne', { name: f.name })} onchange={() => selection.toggle(f.name)} />
-                {/if}
-              </td>
-              <td class="name">
-                {#if f.isDirectory}
-                  <button class="link" onclick={() => load(joinPath(path, f.name))}>📁 {f.name}</button>
-                {:else if mediaOf(f.name)}
-                  <button class="link" onclick={(e) => !(e.shiftKey || e.ctrlKey || e.metaKey) && openViewer(f.name)}>
-                    {mediaOf(f.name)?.kind === 'video' ? '🎬' : '🖼'} {f.name}
-                  </button>
-                {:else}
-                  <span>{f.name}</span>
-                {/if}
-              </td>
-              <td class="muted small nowrap">{f.isDirectory ? '' : formatBytes(f.size)}</td>
-              <td class="actions">
-                {#if !f.isDirectory}
-                  {#if PROJECT_FILE.test(f.name) && can('operator')}
-                    <button class="small primary" onclick={() => (printTarget = { path: joinPath(path, f.name), source })} disabled={!online}>{t('files.print')}</button>
-                  {/if}
-                  {#if mediaOf(f.name)}
-                    {@const label = mediaOf(f.name)?.kind === 'video' ? t('files.play') : t('files.view')}
-                    <button class="small" onclick={() => openViewer(f.name)} title={label} aria-label={label}>▶</button>
-                  {/if}
-                  <a class="btn small" href="{root}/download?path={q(joinPath(path, f.name))}" title={t('common.download')} aria-label={t('common.download')}>⬇</a>
-                  {#if can('operator')}
-                    <button class="small danger" onclick={() => remove(f)} title={t('common.delete')} aria-label={t('common.delete')}>✕</button>
-                  {/if}
-                {/if}
-              </td>
-            </tr>
-          {/each}
-        </tbody>
-      </table>
-    </div>
+    <FileTable
+      files={shown}
+      {selection}
+      {selectable}
+      label={t('files.title')}
+      locked={bulk !== null}
+      onfolder={(f) => load(joinPath(path, f.name))}
+      onmedia={(f) => openViewer(f.name)}
+    >
+      {#snippet actions(f)}
+        {#if !f.isDirectory}
+          {@const media = mediaOf(f.name)}
+          {#if PROJECT_FILE.test(f.name) && can('operator')}
+            <button class="small primary print" onclick={() => (printTarget = { path: joinPath(path, f.name), source })} disabled={!online}>
+              <Icon name="play" size={14} />{t('files.print')}
+            </button>
+          {/if}
+          {#if media}
+            <IconButton icon={media.kind === 'video' ? 'play' : 'image'} label={media.kind === 'video' ? t('files.play') : t('files.view')} variant="ghost" size="small" onclick={() => openViewer(f.name)} />
+          {/if}
+          <IconButton icon="download" label={t('common.download')} variant="ghost" size="small" href="{root}/download?path={q(joinPath(path, f.name))}" />
+          {#if can('operator')}
+            <IconButton icon="trash" label={t('common.delete')} variant="ghost" class="danger" size="small" onclick={() => remove(f)} disabled={!reachable} />
+          {/if}
+        {/if}
+      {/snippet}
+      {#snippet empty()}
+        <EmptyState icon="folder" title={t('files.emptyFolder')} text={canUpload && can('operator') ? t('files.emptyFolderHint') : undefined} compact>
+          {#snippet action()}
+            {#if can('operator') && canUpload}
+              <UploadButton accept={library ? '.3mf,.gcode' : undefined} busy={uploading} disabled={!reachable || loading} onfiles={upload} label={t('files.uploadHere')} />
+            {/if}
+          {/snippet}
+        </EmptyState>
+      {/snippet}
+    </FileTable>
   {/if}
 </section>
 
@@ -346,22 +345,33 @@
 {/if}
 
 <style>
-  .table-wrap {
-    max-height: calc(100vh - 360px);
-    min-height: 200px;
-    overflow: auto;
+  .title {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 14px;
+    min-width: 0;
   }
-  .table-wrap:focus-visible {
-    outline: 2px solid var(--accent);
-    outline-offset: 2px;
+  .pathbar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 8px;
+    margin: 0 -8px;
+  }
+  .goto {
+    width: auto;
+    padding-block: 5px;
+    font-size: 0.85rem;
+    margin-right: 8px;
   }
   .listbar {
     flex-wrap: wrap;
     gap: 8px;
-    min-height: 32px;
+    min-height: 36px;
   }
   .search {
-    width: min(240px, 100%);
+    width: min(260px, 100%);
   }
   .listbar progress {
     width: 120px;
@@ -372,85 +382,15 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  th.check,
-  td.check {
-    width: 28px;
-    padding-right: 0;
-  }
-  tr.selected td {
-    background: color-mix(in srgb, var(--accent) 14%, transparent);
-  }
-  tbody tr {
-    cursor: default;
-  }
-  .name {
-    word-break: break-all;
-  }
-  .actions {
-    text-align: right;
-    white-space: nowrap;
-  }
-  .actions > * {
-    margin-left: 4px;
-  }
-  .nowrap {
-    white-space: nowrap;
-  }
-  button.link {
-    background: none;
-    border: none;
-    padding: 0;
-    color: var(--text);
-  }
-  button.link:hover {
-    color: var(--accent);
-    background: none;
-  }
-  .segmented {
-    display: inline-flex;
-  }
-  .segmented button {
-    border-radius: 0;
-  }
-  .segmented button:first-child {
-    border-radius: var(--radius-sm) 0 0 var(--radius-sm);
-  }
-  .segmented button:last-child {
-    border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
-    margin-left: -1px;
-  }
-  label.btn.disabled {
-    opacity: 0.45;
-    pointer-events: none;
+  .print {
+    margin-right: 4px;
   }
   @media (max-width: 700px) {
-    .table-wrap {
-      max-height: none;
-      min-height: 0;
-    }
-    tr {
-      display: grid;
-      grid-template-columns: 28px minmax(0, 1fr) auto;
-      align-items: center;
-      border-bottom: 1px solid var(--border);
-      padding: 6px 0;
-    }
-    td,
-    th {
-      border-bottom: none;
-      padding: 2px 4px;
-    }
-    td.check {
-      grid-row: 1 / span 2;
-    }
-    td.name {
-      grid-column: 2 / -1;
-    }
     .listbar .hint {
       display: none;
     }
-    .actions > * {
-      margin-left: 6px;
+    .search {
+      width: 100%;
     }
   }
 </style>
