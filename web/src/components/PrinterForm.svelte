@@ -112,7 +112,18 @@
 </form>
 
 <style>
+  /* Two columns on the form page (760px), one on phones. */
   .two {
-    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  @media (max-width: 560px) {
+    .two {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  /* Codes are typed in monospace; their placeholders read like the other fields'. */
+  input.mono::placeholder {
+    font-family: 'Inter Variable', Inter, system-ui, sans-serif;
+    letter-spacing: normal;
   }
 </style>

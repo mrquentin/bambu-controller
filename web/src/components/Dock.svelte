@@ -187,7 +187,7 @@
     padding: 0 6px;
     border-radius: 999px;
     background: var(--warn);
-    color: #111;
+    color: var(--on-warn);
     font-size: 0.75rem;
     font-weight: 700;
     text-align: center;

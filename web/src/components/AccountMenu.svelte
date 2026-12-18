@@ -2,6 +2,7 @@
   import type { SessionUser } from '../../../shared/api.ts';
   import { t } from '../lib/i18n.svelte';
   import { route } from '../lib/router.svelte';
+  import Icon from './Icon.svelte';
 
   /** Top-right account button: who is signed in, Settings and Log out (not when the reverse proxy signs in). */
   let { user, proxy = false, onLogout }: { user: SessionUser; proxy?: boolean; onLogout: () => void } = $props();
@@ -52,11 +53,11 @@
         <div class="name">{user.username}</div>
         <div class="muted small">{t(`role.${user.role}`)}</div>
       </div>
-      <a role="menuitem" href="#/settings" onclick={() => (open = false)}>{t('nav.settings')}</a>
+      <a role="menuitem" href="#/settings" onclick={() => (open = false)}><Icon name="settings" size={18} /> {t('nav.settings')}</a>
       {#if proxy}
         <div class="muted small proxy" role="note">{t('account.viaProxy')}</div>
       {:else}
-        <button role="menuitem" onclick={onLogout}>{t('nav.logout')}</button>
+        <button role="menuitem" onclick={onLogout}><Icon name="logout" size={18} /> {t('nav.logout')}</button>
       {/if}
     </div>
   {/if}
@@ -107,8 +108,12 @@
   }
   .menu a,
   .menu button {
-    display: block;
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 10px;
     width: 100%;
+    min-height: 40px;
     text-align: left;
     padding: 8px 10px;
     border: none;
@@ -116,6 +121,9 @@
     background: none;
     color: var(--text);
     font: inherit;
+  }
+  .menu :global(.icon) {
+    color: var(--muted);
   }
   .menu a:hover,
   .menu button:hover {

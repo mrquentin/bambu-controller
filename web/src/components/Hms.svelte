@@ -1,6 +1,7 @@
 <script lang="ts">
   import { hmsInfo } from '../lib/bambu';
   import { t } from '../lib/i18n.svelte';
+  import Icon from './Icon.svelte';
 
   let { state: s }: { state: Record<string, any> } = $props();
 
@@ -19,8 +20,16 @@
         <span class="badge plain tone-{info.severity.tone}">{info.severity.label}</span>
         <code>HMS_{info.code}</code>
         <span class="spacer"></span>
-        <a class="small" href={info.url} target="_blank" rel="noreferrer">{t('hms.lookUp')} ↗</a>
+        <a class="small ext" href={info.url} target="_blank" rel="noreferrer">{t('hms.lookUp')}<Icon name="external" size={14} /></a>
       </div>
     {/each}
   </section>
 {/if}
+
+<style>
+  .ext {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+  }
+</style>

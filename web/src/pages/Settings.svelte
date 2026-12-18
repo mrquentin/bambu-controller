@@ -24,6 +24,10 @@
   import { t } from '../lib/i18n.svelte';
   import { can, session } from '../lib/session.svelte';
   import { api } from '../lib/api';
+  import Icon from '../components/Icon.svelte';
+  import PageHeader from '../components/PageHeader.svelte';
+  import SectionIcon from '../components/settings/SectionIcon.svelte';
+  import { REPO_URL } from '../components/settings/links';
   import ApiTokens from '../components/settings/ApiTokens.svelte';
   import Appearance from '../components/settings/Appearance.svelte';
   import Backup from '../components/settings/Backup.svelte';
@@ -73,8 +77,29 @@
     })),
   );
   const allowed = $derived(groups.flatMap((g) => [...g.items]) as SettingsSection[]);
-  // Unknown or not allowed (e.g. an admin section for another role): the first section.
-  const current = $derived<SettingsSection>(allowed.includes(section as SettingsSection) ? (section as SettingsSection) : allowed[0]!);
+  /** The section asked for, if it exists and this account may see it. */
+  const requested = $derived(allowed.includes(section as SettingsSection) ? (section as SettingsSection) : null);
+  // Otherwise (none, unknown, or e.g. an admin section for another role) desktop shows the first section…
+  const current = $derived<SettingsSection>(requested ?? allowed[0]!);
+
+  /** Sections with tables, which get a wider column than forms. */
+  const WIDE: ReadonlySet<SettingsSection> = new Set(['users', 'invitations', 'sessions', 'tokens', 'channels', 'security']);
+
+  // …and phones show the list of sections (list → detail, with a back link).
+  const phoneQuery = matchMedia('(max-width: 700px)');
+  let phone = $state(phoneQuery.matches);
+  $effect(() => {
+    const update = () => (phone = phoneQuery.matches);
+    phoneQuery.addEventListener('change', update);
+    return () => phoneQuery.removeEventListener('change', update);
+  });
+  const showList = $derived(phone && !requested);
+
+  // On a phone, each section (and the list) opens at the top, like a new page.
+  $effect(() => {
+    void section;
+    if (phone) scrollTo(0, 0);
+  });
 
   let version = $state<string | null>(null);
   onMount(() => {
@@ -82,67 +107,111 @@
   });
 </script>
 
-<div class="container">
-  <div class="stack" style="gap:0">
-    <nav class="crumbs" aria-label={t('common.breadcrumb')}><a href="#/">{t('nav.printers')}</a><span>›</span></nav>
-    <h1>{t('nav.settings')}</h1>
-  </div>
+{#snippet about()}
+  <p class="about muted small">
+    <span title="Bambu Controller">{version ? t('settings.version', { version }) : 'Bambu Controller'}</span>
+    <span aria-hidden="true">·</span>
+    <a class="tap" href={REPO_URL} target="_blank" rel="noreferrer">{t('settings.source')}</a>
+  </p>
+{/snippet}
 
-  <div class="layout">
-    <nav class="sections" aria-label={t('settings.sections')}>
+<div class="container settings" class:wide={!showList && WIDE.has(current)}>
+  {#if showList}
+    <PageHeader title={t('nav.settings')} />
+    <nav class="list" aria-label={t('settings.sections')}>
       {#each groups as g}
-        <div class="group">
-          <div class="group-label">{t(g.label)}</div>
-          {#each g.items as s}
-            <a href="#/settings/{s}" class:current={current === s} aria-current={current === s ? 'page' : undefined}>{t(TITLES[s])}</a>
-          {/each}
+        <div class="list-group">
+          <h2 class="group-label">{t(g.label)}</h2>
+          <ul>
+            {#each g.items as s}
+              <li>
+                <a href="#/settings/{s}">
+                  <span class="list-icon"><SectionIcon section={s} /></span>
+                  <span class="list-name">{t(TITLES[s])}</span>
+                  <Icon name="chevron-right" size={18} />
+                </a>
+              </li>
+            {/each}
+          </ul>
         </div>
       {/each}
-      <div class="about muted small">
-        Bambu Controller {version ? `v${version}` : ''}<br />
-        <a href="https://github.com/mrquentin/bambu-controller" target="_blank" rel="noreferrer">{t('settings.source')}</a>
-      </div>
     </nav>
+    {@render about()}
+  {:else}
+    {#if phone}
+      <!-- The section's own card heading names it; a second big title here would repeat it. -->
+      <a class="back" href="#/settings"><Icon name="chevron-left" size={18} />{t('nav.settings')}</a>
+    {:else}
+      <PageHeader title={t('nav.settings')} />
+    {/if}
 
-    <div class="content stack">
-      {#key current}
-        {#if current === 'profile'}<Profile {user} />
-        {:else if current === 'password'}<Password />
-        {:else if current === 'two-factor'}<TwoFactor />
-        {:else if current === 'passkeys'}<Passkeys />
-        {:else if current === 'sso'}<SingleSignOn />
-        {:else if current === 'sessions'}<Sessions />
-        {:else if current === 'tokens'}<ApiTokens />
-        {:else if current === 'notifications'}<Notifications />
-        {:else if current === 'appearance'}<Appearance />
-        {:else if current === 'users'}<Users {user} />
-        {:else if current === 'invitations'}<Invitations />
-        {:else if current === 'sign-in'}<LoginPolicy />
-        {:else if current === 'mail'}<Mail />
-        {:else if current === 'channels'}<NotificationChannels />
-        {:else if current === 'integrations'}<Integrations />
-        {:else if current === 'costs'}<Costs />
-        {:else if current === 'backup'}<Backup />
-        {:else if current === 'security'}<SecurityLog />
-        {/if}
-      {/key}
-      <p class="about-bottom muted small">
-        Bambu Controller {version ? `v${version}` : ''} ·
-        <a href="https://github.com/mrquentin/bambu-controller" target="_blank" rel="noreferrer">{t('settings.source')}</a>
-      </p>
+    <div class="layout">
+      {#if !phone}
+        <nav class="sections" aria-label={t('settings.sections')}>
+          {#each groups as g}
+            <div class="group">
+              <div class="group-label">{t(g.label)}</div>
+              {#each g.items as s}
+                <a href="#/settings/{s}" class:current={current === s} aria-current={current === s ? 'page' : undefined}>
+                  <SectionIcon section={s} size={18} />
+                  <span>{t(TITLES[s])}</span>
+                </a>
+              {/each}
+            </div>
+          {/each}
+          {@render about()}
+        </nav>
+      {/if}
+
+      <div class="content stack">
+        {#key current}
+          {#if current === 'profile'}<Profile {user} />
+          {:else if current === 'password'}<Password />
+          {:else if current === 'two-factor'}<TwoFactor />
+          {:else if current === 'passkeys'}<Passkeys />
+          {:else if current === 'sso'}<SingleSignOn />
+          {:else if current === 'sessions'}<Sessions />
+          {:else if current === 'tokens'}<ApiTokens />
+          {:else if current === 'notifications'}<Notifications />
+          {:else if current === 'appearance'}<Appearance />
+          {:else if current === 'users'}<Users {user} />
+          {:else if current === 'invitations'}<Invitations />
+          {:else if current === 'sign-in'}<LoginPolicy />
+          {:else if current === 'mail'}<Mail />
+          {:else if current === 'channels'}<NotificationChannels />
+          {:else if current === 'integrations'}<Integrations />
+          {:else if current === 'costs'}<Costs />
+          {:else if current === 'backup'}<Backup />
+          {:else if current === 'security'}<SecurityLog />
+          {/if}
+        {/key}
+      </div>
     </div>
-  </div>
+  {/if}
 </div>
 
 <style>
+  .settings {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+  }
   .layout {
     display: grid;
-    grid-template-columns: 220px minmax(0, 1fr);
-    gap: 24px;
+    grid-template-columns: 256px minmax(0, 1fr);
+    gap: 32px;
     align-items: start;
-    margin-top: 16px;
-    max-width: 1080px;
   }
+  /* Forms keep a readable width; sections with tables get more room. */
+  .content {
+    width: 100%;
+    max-width: var(--page-form);
+  }
+  .wide .content {
+    max-width: 1280px;
+  }
+
+  /* ---------- Desktop: side menu ---------- */
   .sections {
     display: flex;
     flex-direction: column;
@@ -156,6 +225,7 @@
     gap: 2px;
   }
   .group-label {
+    margin: 0;
     font-size: 0.75rem;
     font-weight: 600;
     text-transform: uppercase;
@@ -164,10 +234,15 @@
     padding: 0 10px 4px;
   }
   .sections a {
-    display: block;
+    display: flex;
+    align-items: center;
+    gap: 10px;
     padding: 7px 10px;
     border-radius: var(--radius-sm);
     color: var(--text);
+  }
+  .sections a :global(svg) {
+    color: var(--muted);
   }
   .sections a:hover {
     background: var(--hover);
@@ -178,58 +253,120 @@
     box-shadow: inset 3px 0 0 var(--accent);
     font-weight: 600;
   }
-  .about {
-    padding: 0 10px;
+  .sections a.current :global(svg) {
+    color: var(--accent);
   }
-  .about-bottom {
-    display: none;
-    text-align: center;
+  .about {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0 6px;
+    margin: 0;
+    padding: 12px 10px 0;
+    border-top: 1px solid var(--border);
   }
   .about a {
-    display: inline;
-    padding: 0;
     color: var(--muted);
+    text-decoration: underline;
+    text-underline-offset: 2px;
   }
   .about a:hover {
-    background: none;
-    text-decoration: underline;
+    color: var(--text);
   }
 
-  /* Phones and small tablets: the menu becomes a scrollable row of tabs above the content. */
-  @media (max-width: 800px) {
+  /* ---------- Phone: list of sections, then one section with a back link ---------- */
+  .list {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+  }
+  .list-group {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .list-group .group-label {
+    padding: 0 4px;
+  }
+  .list ul {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+  }
+  .list li + li {
+    border-top: 1px solid var(--border);
+  }
+  .list a {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 52px;
+    padding: 8px 12px;
+    color: var(--text);
+  }
+  .list a:hover,
+  .list a:active {
+    background: var(--hover);
+    text-decoration: none;
+  }
+  .list a > :global(svg:last-child) {
+    color: var(--muted);
+  }
+  .list-icon {
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    flex: none;
+    border-radius: var(--radius-sm);
+    background: var(--card-2);
+    color: var(--accent);
+  }
+  .list-name {
+    flex: 1;
+    min-width: 0;
+    font-weight: 500;
+  }
+  .list + .about {
+    justify-content: center;
+    padding: 4px 4px 0;
+    border-top: none;
+  }
+  .back {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    align-self: flex-start;
+    margin-left: -4px;
+    margin-bottom: 8px;
+    padding: 6px 8px 6px 2px;
+    color: var(--muted);
+    font-size: 0.9rem;
+  }
+  .back:hover {
+    color: var(--text);
+    text-decoration: none;
+  }
+
+  @media (max-width: 960px) {
+    .layout {
+      grid-template-columns: 200px minmax(0, 1fr);
+      gap: 20px;
+    }
+  }
+  @media (max-width: 700px) {
     .layout {
       grid-template-columns: minmax(0, 1fr);
-      gap: 12px;
     }
-    .sections {
-      position: static;
-      flex-direction: row;
-      gap: 4px;
-      overflow-x: auto;
-      scrollbar-width: none;
-      border-bottom: 1px solid var(--border);
-    }
-    .group {
-      flex-direction: row;
-    }
-    .group-label,
-    .about {
-      display: none;
-    }
-    .about-bottom {
-      display: block;
-    }
-    .sections a {
-      white-space: nowrap;
-      border-radius: 0;
-      padding: 10px 12px;
-      border-bottom: 2px solid transparent;
-      margin-bottom: -1px;
-    }
-    .sections a.current {
-      background: none;
-      box-shadow: none;
-      border-bottom-color: var(--accent);
+    .content,
+    .wide .content {
+      max-width: none;
     }
   }
 </style>
+
+

@@ -27,7 +27,7 @@
 <section class="card">
   <header>
     <h2>{t('fans.title')}</h2>
-    {#if heatbreak !== null}<span class="muted small">{t('fans.heatbreak', { value: t('unit.percent', { value: heatbreak }) })}</span>{/if}
+    {#if heatbreak !== null}<span class="muted small num">{t('fans.heatbreak', { value: t('unit.percent', { value: heatbreak }) })}</span>{/if}
   </header>
   <div class="stack">
     {#each fans as fan (fan.id)}
@@ -46,7 +46,7 @@
           oninput={(e) => (dragging[fan.id] = Number((e.target as HTMLInputElement).value))}
           onchange={() => commit(fan.id)}
         />
-        <b class="small pct">{fan.value === null && dragging[fan.id] === undefined ? '—' : t('unit.percent', { value: shown })}</b>
+        <b class="small pct num">{fan.value === null && dragging[fan.id] === undefined ? '—' : t('unit.percent', { value: shown })}</b>
       </div>
     {/each}
   </div>

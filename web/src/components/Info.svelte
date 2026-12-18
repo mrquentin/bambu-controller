@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { PrinterDetail } from '../../../shared/api.ts';
   import { HOME_FLAGS, hasFlag } from '../lib/bambu';
-  import { formatDate, t } from '../lib/i18n.svelte';
+  import { formatDate, formatTimeAgo, t } from '../lib/i18n.svelte';
 
   let {
     state: s,
@@ -11,9 +11,29 @@
     $props();
 
   const firmware = $derived(modules.find((m) => m.name === 'ota')?.sw_ver ?? null);
-  const yesNo = (v: boolean) => (v ? t('common.yes') : t('common.no'));
   let showRaw = $state(false);
+
+  const wired = $derived(hasFlag(s, HOME_FLAGS.wiredNetwork));
+  /** "-41dBm" → "−41 dBm" */
+  const signal = $derived(
+    typeof s.wifi_signal === 'string' ? s.wifi_signal.replace(/^-/, '−').replace(/(\d)\s*dBm$/i, '$1 dBm') : null,
+  );
+  const homed = $derived(hasFlag(s, HOME_FLAGS.xHomed) && hasFlag(s, HOME_FLAGS.yHomed) && hasFlag(s, HOME_FLAGS.zHomed));
+  /** Firmware sends "enable" / "disable" (sometimes other words: shown as-is). */
+  const onOff = (v: unknown) => (v === 'enable' ? true : v === 'disable' ? false : null);
+
+  // Ticks the relative "Last report" time.
+  let now = $state(Date.now());
+  $effect(() => {
+    const timer = setInterval(() => (now = Date.now()), 5000);
+    return () => clearInterval(timer);
+  });
 </script>
+
+{#snippet toggle(value: unknown)}
+  {@const on = onOff(value)}
+  {#if on === null}{value ?? '—'}{:else}<span class="badge plain tone-{on ? 'ok' : 'muted'}">{on ? t('info.enabled') : t('info.disabled')}</span>{/if}
+{/snippet}
 
 <section class="card stack">
   <header style="margin:0"><h2>{t('info.title')}</h2></header>
@@ -22,8 +42,8 @@
     <dd>{firmware ?? '—'}</dd>
     <dt>{t('info.nozzle')}</dt>
     <dd>{s.nozzle_diameter ? t('unit.mm', { value: s.nozzle_diameter }) : '—'} {s.nozzle_type ? `· ${s.nozzle_type.replace(/_/g, ' ')}` : ''}</dd>
-    <dt>{t('info.wifi')}</dt>
-    <dd>{s.wifi_signal ?? '—'}{hasFlag(s, HOME_FLAGS.wiredNetwork) ? ` ${t('info.wired')}` : ''}</dd>
+    <dt>{t('info.connection')}</dt>
+    <dd class="num">{wired ? t('info.wired') : signal ? t('info.wifi', { signal }) : '—'}</dd>
     <dt>{t('info.storage')}</dt>
     <dd>
       {#if typeof s.home_flag === 'number'}
@@ -34,14 +54,22 @@
       <dt>{t('info.door')}</dt>
       <dd>{hasFlag(s, HOME_FLAGS.doorOpen) ? t('info.doorOpen') : t('info.doorClosed')}</dd>
       <dt>{t('info.homed')}</dt>
-      <dd>{yesNo(hasFlag(s, HOME_FLAGS.xHomed) && hasFlag(s, HOME_FLAGS.yHomed) && hasFlag(s, HOME_FLAGS.zHomed))}</dd>
+      <dd><span class="badge plain tone-{homed ? 'ok' : 'muted'}">{homed ? t('common.yes') : t('common.no')}</span></dd>
     {/if}
     {#if s.ipcam}
       <dt>{t('info.recording')}</dt>
-      <dd>{s.ipcam.ipcam_record ?? '—'} · {t('info.timelapse', { value: s.ipcam.timelapse ?? '—' })}</dd>
+      <dd>{@render toggle(s.ipcam.ipcam_record)}</dd>
+      <dt>{t('info.timelapse')}</dt>
+      <dd>{@render toggle(s.ipcam.timelapse)}</dd>
     {/if}
     <dt>{t('info.lastReport')}</dt>
-    <dd>{connection.lastReportAt ? formatDate(connection.lastReportAt, { timeStyle: 'medium' }) : '—'}</dd>
+    <dd class="num">
+      {#if connection.lastReportAt}
+        <span title={formatDate(connection.lastReportAt, { dateStyle: 'medium', timeStyle: 'medium' })}>
+          {formatTimeAgo(connection.lastReportAt, Math.max(now, connection.lastReportAt))}
+        </span>
+      {:else}—{/if}
+    </dd>
   </dl>
 
   {#if modules.length > 0}

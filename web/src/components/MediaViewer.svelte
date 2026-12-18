@@ -1,6 +1,7 @@
 <script lang="ts">
   import { LIBRARY_TIMELAPSES, joinPath, mediaOf } from '../../../shared/files.ts';
   import { t } from '../lib/i18n.svelte';
+  import IconButton from './IconButton.svelte';
 
   let {
     printerId,
@@ -48,6 +49,19 @@
   const prev = () => index > 0 && (index -= 1);
   const next = () => index < items.length - 1 && (index += 1);
 
+  // Swipe left / right on a photo for the next / previous one (videos keep their own gestures).
+  let swipe: { x: number; y: number } | null = null;
+  function swipeStart(e: PointerEvent) {
+    if (kind === 'image' && e.pointerType !== 'mouse') swipe = { x: e.clientX, y: e.clientY };
+  }
+  function swipeEnd(e: PointerEvent) {
+    if (!swipe) return;
+    const dx = e.clientX - swipe.x;
+    const dy = e.clientY - swipe.y;
+    swipe = null;
+    if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) (dx < 0 ? next : prev)();
+  }
+
   function onKey(e: KeyboardEvent) {
     if (e.key === 'Escape') onClose();
     else if (e.key === 'ArrowLeft' && kind === 'image') prev();
@@ -61,16 +75,23 @@
 <div class="modal-backdrop" onclick={(e) => e.target === e.currentTarget && onClose()}>
   <div class="viewer" role="dialog" aria-modal="true" aria-label={name}>
     <header>
-      <b class="title" title={full}>{name}</b>
-      <span class="muted small">{index + 1} / {items.length}</span>
-      <span class="spacer"></span>
-      <button class="small" onclick={prev} disabled={index === 0} title={t('media.previous')} aria-label={t('media.previous')}>◀</button>
-      <button class="small" onclick={next} disabled={index === items.length - 1} title={t('media.next')} aria-label={t('media.next')}>▶</button>
-      <a class="btn small" href="{base}/download?path={encodeURIComponent(full)}" title={t('common.download')} aria-label={t('common.download')}>⬇</a>
-      <button class="small" onclick={onClose} title={t('common.closeEsc')} aria-label={t('common.close')}>✕</button>
+      <div class="titles">
+        <b class="title" title={full}>{name}</b>
+        {#if items.length > 1}<span class="muted small num">{index + 1} / {items.length}</span>{/if}
+      </div>
+      <div class="tools">
+        {#if items.length > 1}
+          <IconButton icon="chevron-left" label={t('media.previous')} variant="ghost" tip="bottom" onclick={prev} disabled={index === 0} />
+          <IconButton icon="chevron-right" label={t('media.next')} variant="ghost" tip="bottom" onclick={next} disabled={index === items.length - 1} />
+        {/if}
+        <span class="gap"></span>
+        <IconButton icon="download" label={t('common.download')} variant="ghost" tip="bottom" href="{base}/download?path={encodeURIComponent(full)}" />
+        <IconButton icon="close" label={t('common.closeEsc')} variant="ghost" tip="bottom" onclick={onClose} />
+      </div>
     </header>
 
-    <div class="stage">
+    <!-- svelte-ignore a11y_no_static_element_interactions -->
+    <div class="stage" onpointerdown={swipeStart} onpointerup={swipeEnd} onpointercancel={() => (swipe = null)}>
       {#key src}
         {#if failed}
           <div class="muted">{t('media.failed')}</div>
@@ -105,14 +126,30 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    padding: 10px 12px;
+    padding: 6px 6px 6px 14px;
     border-bottom: 1px solid var(--border);
+  }
+  .titles {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    flex: 1;
+    min-width: 0;
   }
   .title {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
     min-width: 0;
+  }
+  .tools {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    flex: none;
+  }
+  .stage {
+    touch-action: pan-y pinch-zoom;
   }
   .stage {
     background: #000;
@@ -128,6 +165,23 @@
     max-width: 100%;
     max-height: calc(100vh - 140px);
     max-height: calc(100dvh - 140px);
+  }
+  /* Phones: the name and count on their own line, the buttons under them. */
+  @media (max-width: 520px) {
+    header {
+      flex-wrap: wrap;
+      padding: 8px 6px 4px 12px;
+      row-gap: 2px;
+    }
+    .titles {
+      flex-basis: 100%;
+    }
+    .tools {
+      width: 100%;
+    }
+    .gap {
+      flex: 1;
+    }
   }
   .note {
     margin: 0;

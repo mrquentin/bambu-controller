@@ -30,7 +30,7 @@
     gap: 8px;
     padding: 6px 12px;
     background: var(--warn);
-    color: #111;
+    color: var(--on-warn);
     font-size: 0.85rem;
     font-weight: 500;
     text-align: center;
