@@ -58,7 +58,7 @@
   }
 </script>
 
-<div class="container stack">
+<div class="container form stack">
   <div class="row">
     <div class="stack" style="gap:0">
       <nav class="crumbs" aria-label={t('common.breadcrumb')}>

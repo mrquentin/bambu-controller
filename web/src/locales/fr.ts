@@ -42,6 +42,11 @@ export const fr: Messages = {
   'theme.system': 'Système',
   'theme.dark': 'Sombre',
   'theme.title': 'Thème {theme}',
+  // File picker (FileButton)
+  'fileButton.choose': 'Choisir un fichier',
+  'fileButton.chooseMany': 'Choisir des fichiers',
+  'fileButton.none': 'Aucun fichier choisi',
+  'fileButton.count': { one: '{count} fichier', other: '{count} fichiers' },
 
   // Login
   'login.createFirst': 'Créez le premier compte',

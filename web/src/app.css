@@ -1,28 +1,40 @@
-/* Dark is the default palette. Light applies when chosen explicitly
-   (data-theme="light") or when following a light system preference. */
+/* Palette: every colour token holds its light and its dark value side by side,
+   picked by light-dark() from the root's color-scheme. Dark is the default;
+   light applies when chosen explicitly (data-theme="light") or when following
+   a light system preference (no data-theme attribute).
+
+   Light values meet WCAG AA (4.5:1) as text on --bg, --card (white) and
+   --card-2, and white text meets it on --accent / --accent-2 / --warn. */
 :root {
   color-scheme: dark;
-  --bg: #0f1215;
-  --bg-2: #161a1f;
-  --card: #1b2026;
-  --card-2: #222830;
-  --border: #2c333c;
-  --hover: #2b323b;
-  --hover-border: #3a434e;
-  --text: #e6e9ed;
-  --muted: #8a94a1;
-  --accent: #19b26b;
-  --accent-2: #13985a;
-  --on-accent: #04130b;
-  --info: #3d8bfd;
-  --warn: #f0a531;
-  --danger: #e5484d;
-  --danger-text: #ff8f92;
-  --ok: #30c27b;
-  --shadow: rgb(0 0 0 / 40%);
+  --bg: light-dark(#f3f5f7, #0f1215);
+  --bg-2: light-dark(#ffffff, #161a1f);
+  --card: light-dark(#ffffff, #1b2026);
+  --card-2: light-dark(#eef1f4, #222830);
+  --border: light-dark(#d8dde3, #2c333c);
+  --hover: light-dark(#e3e7ec, #2b323b);
+  --hover-border: light-dark(#c4cbd3, #3a434e);
+  --text: light-dark(#1a1f24, #e6e9ed);
+  --muted: light-dark(#5f6b78, #8a94a1);
+  --accent: light-dark(#0d7343, #19b26b);
+  --accent-2: light-dark(#0a5e37, #13985a);
+  --on-accent: light-dark(#ffffff, #04130b);
+  --info: light-dark(#1a60c8, #3d8bfd);
+  --warn: light-dark(#965800, #f0a531);
+  --on-warn: light-dark(#ffffff, #111111);
+  --danger: light-dark(#c42a30, #e5484d);
+  --danger-text: light-dark(#a82228, #ff8f92);
+  --ok: light-dark(#0d7343, #30c27b);
+  --shadow: light-dark(rgb(20 30 40 / 15%), rgb(0 0 0 / 40%));
   --radius: 12px;
   --radius-sm: 8px;
-  font-family: Inter, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+
+  /* Page widths: dashboards and lists use the wide one, forms the narrow one. */
+  --page-wide: 1920px;
+  --page-form: 760px;
+  --page-pad: 20px;
+
+  font-family: 'Inter Variable', Inter, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   font-size: 15px;
   line-height: 1.45;
   background: var(--bg);
@@ -31,47 +43,11 @@
 
 :root[data-theme='light'] {
   color-scheme: light;
-  --bg: #f3f5f7;
-  --bg-2: #ffffff;
-  --card: #ffffff;
-  --card-2: #eef1f4;
-  --border: #d8dde3;
-  --hover: #e3e7ec;
-  --hover-border: #c4cbd3;
-  --text: #1a1f24;
-  --muted: #5f6b78;
-  --accent: #15a061;
-  --accent-2: #118a53;
-  --on-accent: #ffffff;
-  --info: #2470e0;
-  --warn: #c27c0e;
-  --danger: #d1343a;
-  --danger-text: #c42a30;
-  --ok: #17924f;
-  --shadow: rgb(20 30 40 / 15%);
 }
 
 @media (prefers-color-scheme: light) {
   :root:not([data-theme]) {
     color-scheme: light;
-    --bg: #f3f5f7;
-    --bg-2: #ffffff;
-    --card: #ffffff;
-    --card-2: #eef1f4;
-    --border: #d8dde3;
-    --hover: #e3e7ec;
-    --hover-border: #c4cbd3;
-    --text: #1a1f24;
-    --muted: #5f6b78;
-    --accent: #15a061;
-    --accent-2: #118a53;
-    --on-accent: #ffffff;
-    --info: #2470e0;
-    --warn: #c27c0e;
-    --danger: #d1343a;
-    --danger-text: #c42a30;
-    --ok: #17924f;
-    --shadow: rgb(20 30 40 / 15%);
   }
 }
 
@@ -126,10 +102,17 @@ pre {
   font-size: 0.85em;
 }
 
+/* Page wrapper. Wide by default (dashboards, lists); add `.form` (or the
+   older `.narrow`) for single-column forms. Widths are of the content. */
 .container {
-  max-width: 1280px;
+  max-width: calc(var(--page-wide) + 2 * var(--page-pad));
   margin: 0 auto;
-  padding: 20px;
+  padding: var(--page-pad);
+}
+
+.container.form,
+.container.narrow {
+  max-width: calc(var(--page-form) + 2 * var(--page-pad));
 }
 
 .topbar {
@@ -200,6 +183,25 @@ pre {
 
 .mono {
   font-family: 'JetBrains Mono', ui-monospace, Consolas, monospace;
+}
+
+/* Numbers that change in place (temperatures, percentages, table columns):
+   equal-width digits so the text doesn't jitter. */
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Hidden but still read by screen readers. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
 }
 
 button,
@@ -284,6 +286,29 @@ textarea {
   min-width: 0;
 }
 
+/* Selects draw their own chevron (two gradient strokes in --muted) so it has
+   the same size everywhere and follows the theme. */
+select:not([multiple]):not([size]) {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 32px;
+  background-image:
+    linear-gradient(45deg, transparent calc(50% - 0.6px), var(--muted) calc(50% - 0.6px), var(--muted) calc(50% + 0.6px), transparent calc(50% + 0.6px)),
+    linear-gradient(-45deg, transparent calc(50% - 0.6px), var(--muted) calc(50% - 0.6px), var(--muted) calc(50% + 0.6px), transparent calc(50% + 0.6px));
+  background-position:
+    right 17px center,
+    right 12px center;
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+select:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
 input:focus,
 select:focus,
 textarea:focus {
@@ -292,29 +317,41 @@ textarea:focus {
 }
 
 /* Custom slider so the track follows the theme (native tracks ignore it).
-   Set --pct on the element to fill the track up to the current value. */
+   Set --pct on the element to fill the track up to the current value.
+   The input is 24px tall (the hit area); only the 6px track is drawn. */
 input[type='range'] {
   appearance: none;
   -webkit-appearance: none;
   padding: 0;
-  height: 6px;
+  height: 24px;
   border: none;
+  background: transparent;
+  cursor: pointer;
+}
+input[type='range']::-webkit-slider-runnable-track {
+  height: 6px;
   border-radius: 99px;
   background: linear-gradient(to right, var(--accent) 0 var(--pct, 0%), var(--card-2) var(--pct, 0%) 100%);
   box-shadow: inset 0 0 0 1px var(--border);
-  cursor: pointer;
+}
+input[type='range']::-moz-range-track {
+  height: 6px;
+  border-radius: 99px;
+  background: linear-gradient(to right, var(--accent) 0 var(--pct, 0%), var(--card-2) var(--pct, 0%) 100%);
+  box-shadow: inset 0 0 0 1px var(--border);
 }
 input[type='range']:focus {
   outline: none;
 }
 input[type='range']:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--accent) 50%, transparent);
-  outline-offset: 4px;
+  outline-offset: 2px;
 }
 input[type='range']::-webkit-slider-thumb {
   -webkit-appearance: none;
   width: 18px;
   height: 18px;
+  margin-top: -6px; /* centre on the 6px track */
   border-radius: 50%;
   background: var(--accent);
   border: 3px solid var(--card);
@@ -330,12 +367,43 @@ input[type='range']::-moz-range-thumb {
 }
 input[type='range']:disabled {
   cursor: not-allowed;
+  opacity: 0.6;
 }
 
-input[type='checkbox'] {
+input[type='checkbox'],
+input[type='radio'],
+input[type='range'] {
   accent-color: var(--accent);
+}
+
+input[type='checkbox'],
+input[type='radio'] {
+  flex: none; /* don't shrink next to long labels */
   width: 16px;
   height: 16px;
+  cursor: pointer;
+}
+
+input[type='checkbox']:disabled,
+input[type='radio']:disabled {
+  cursor: not-allowed;
+}
+
+/* Table cell holding a row checkbox: wrap the checkbox in a <label> and the
+   whole cell becomes the hit area (≥40px).
+     <td class="check-cell"><label><input type="checkbox" aria-label="…" /></label></td> */
+th.check-cell,
+td.check-cell {
+  width: 40px;
+  padding: 0;
+}
+.check-cell > label {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 40px;
+  min-height: 40px;
+  cursor: pointer;
 }
 
 label.field {
@@ -534,6 +602,15 @@ th {
   color: var(--muted);
 }
 
+/* Links in breadcrumbs and toolbars: taller hit area (≥24px) without
+   changing the line height around them. Add `.tap` to any small inline link. */
+.crumbs a,
+a.tap {
+  display: inline-block;
+  padding-block: 4px;
+  margin-block: -4px;
+}
+
 .crumbs a:hover {
   color: var(--text);
   text-decoration: none;
@@ -542,8 +619,8 @@ th {
 /* ---------- Small screens ---------- */
 
 @media (max-width: 700px) {
-  .container {
-    padding: 12px;
+  :root {
+    --page-pad: 12px;
   }
 
   .topbar {

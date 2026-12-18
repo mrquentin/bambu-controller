@@ -17,7 +17,7 @@
   const done = () => session.refresh();
 </script>
 
-<div class="container narrow stack">
+<div class="container form stack page">
   <div class="row">
     <img src="/favicon.svg" alt="" width="36" height="36" />
     <div>
@@ -32,9 +32,7 @@
 </div>
 
 <style>
-  .narrow {
-    max-width: 720px;
-    margin: 0 auto;
+  .page {
     padding-top: 32px;
   }
 </style>

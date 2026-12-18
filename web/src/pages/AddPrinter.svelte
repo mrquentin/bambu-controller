@@ -94,7 +94,7 @@
   }
 </script>
 
-<div class="container stack narrow">
+<div class="container form stack">
   <div class="row">
     <div class="stack" style="gap:0">
       <nav class="crumbs" aria-label={t('common.breadcrumb')}><a href="#/">{t('nav.printers')}</a><span>›</span></nav>
@@ -203,9 +203,6 @@
 {/if}
 
 <style>
-  .narrow {
-    max-width: 820px;
-  }
   .found {
     display: flex;
     align-items: center;

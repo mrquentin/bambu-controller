@@ -1,11 +1,12 @@
 <script lang="ts">
   import { setTheme, theme, type ThemeChoice } from '../lib/theme.svelte';
   import { t, type MessageKey } from '../lib/i18n.svelte';
+  import Icon, { type IconName } from './Icon.svelte';
 
-  const options: { value: ThemeChoice; icon: string; label: MessageKey }[] = [
-    { value: 'light', icon: '☀', label: 'theme.light' },
-    { value: 'system', icon: '◐', label: 'theme.system' },
-    { value: 'dark', icon: '☾', label: 'theme.dark' },
+  const options: { value: ThemeChoice; icon: IconName; label: MessageKey }[] = [
+    { value: 'light', icon: 'sun', label: 'theme.light' },
+    { value: 'system', icon: 'monitor', label: 'theme.system' },
+    { value: 'dark', icon: 'moon', label: 'theme.dark' },
   ];
 </script>
 
@@ -19,7 +20,7 @@
       aria-label={t(o.label)}
       onclick={() => setTheme(o.value)}
     >
-      {o.icon}
+      <Icon name={o.icon} size={16} />
     </button>
   {/each}
 </div>
@@ -40,7 +41,6 @@
     height: 26px;
     padding: 0;
     color: var(--muted);
-    font-size: 0.95rem;
   }
   button:hover:not(.on) {
     background: transparent;

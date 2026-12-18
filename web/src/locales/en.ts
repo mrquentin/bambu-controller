@@ -48,6 +48,11 @@ export const en = {
   'theme.system': 'System',
   'theme.dark': 'Dark',
   'theme.title': '{theme} theme',
+  // File picker (FileButton)
+  'fileButton.choose': 'Choose a file',
+  'fileButton.chooseMany': 'Choose files',
+  'fileButton.none': 'No file chosen',
+  'fileButton.count': { one: '{count} file', other: '{count} files' },
 
   // Login
   'login.createFirst': 'Create the first account',
