@@ -8,6 +8,9 @@
   import { t } from '../lib/i18n.svelte';
   import PrinterForm, { type PrinterFormValue } from '../components/PrinterForm.svelte';
   import Trans from '../components/Trans.svelte';
+  import EmptyState from '../components/EmptyState.svelte';
+  import Icon from '../components/Icon.svelte';
+  import PageHeader from '../components/PageHeader.svelte';
 
   let discovered = $state<DiscoveredPrinter[]>([]);
   let scanning = $state(false);
@@ -95,24 +98,25 @@
 </script>
 
 <div class="container form stack">
-  <div class="row">
-    <div class="stack" style="gap:0">
-      <nav class="crumbs" aria-label={t('common.breadcrumb')}><a href="#/">{t('nav.printers')}</a><span>›</span></nav>
-      <h1>{t('printers.add')}</h1>
-    </div>
-  </div>
+  <PageHeader title={t('printers.add')} crumbs={[{ label: t('nav.printers'), href: '#/' }]} />
 
   <section class="card stack">
     <header style="margin:0">
       <h2>{t('addPrinter.onNetwork')}</h2>
-      <button class="small" onclick={scan} disabled={scanning}>{scanning ? t('addPrinter.scanning') : t('addPrinter.scanAgain')}</button>
+      <button class="small" onclick={scan} disabled={scanning}>
+        {#if scanning}<span class="spinner"></span>{:else}<Icon name="refresh" size={16} />{/if}
+        {scanning ? t('addPrinter.scanning') : t('addPrinter.scanAgain')}
+      </button>
     </header>
+    <p class="muted small status" class:visually-hidden={!scanning && !discovered.length} role="status">
+      {#if scanning}{t('addPrinter.looking')}{:else if scanned && discovered.length}{t('addPrinter.foundCount', { count: discovered.length })}{/if}
+    </p>
 
     {#if scanError}<div class="alert error">{scanError}</div>{/if}
 
     {#each discovered as p (p.serial)}
       <div class="found">
-        <div class="icon">🖨</div>
+        <div class="icon"><Icon name="printer" size={22} /></div>
         <div class="stack" style="gap:2px;min-width:0">
           <b>{p.name}</b>
           <span class="muted small">
@@ -131,16 +135,19 @@
       </div>
     {/each}
 
-    {#if scanning && discovered.length === 0}
-      <div class="searching muted"><span class="spinner"></span> {t('addPrinter.looking')}</div>
-    {:else if scanned && !scanning && discovered.length === 0}
-      <div class="muted small">{t('addPrinter.noneFound')}</div>
+    {#if scanned && !scanning && discovered.length === 0 && !scanError}
+      <EmptyState icon="printer" compact title={t('addPrinter.noneFoundTitle')} text={t('addPrinter.noneFound')}>
+        {#snippet action()}
+          <button onclick={() => (showManual = true)}>{t('addPrinter.enterManually')}</button>
+        {/snippet}
+      </EmptyState>
     {/if}
   </section>
 
   <section class="card stack">
-    <button class="ghost manual-toggle" onclick={() => (showManual = !showManual)}>
-      {showManual ? '▾' : '▸'} {t('addPrinter.manual')}
+    <button class="ghost manual-toggle" onclick={() => (showManual = !showManual)} aria-expanded={showManual}>
+      <Icon name={showManual ? 'chevron-down' : 'chevron-right'} size={18} />
+      {t('addPrinter.manual')}
     </button>
     {#if showManual}
       <PrinterForm bind:value={form} submitLabel={t('printers.add')} onSubmit={saveManual} />
@@ -213,18 +220,28 @@
     background: var(--bg-2);
   }
   .icon {
-    font-size: 1.6rem;
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    background: var(--card-2);
+    color: var(--muted);
   }
-  .searching {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 12px 0;
+  .status {
+    margin: 0;
+    min-height: 1.3em;
   }
   .manual-toggle {
     justify-content: flex-start;
+    gap: 8px;
     padding: 0;
-    color: var(--muted);
+    min-height: 0;
+    color: var(--text);
+    font-weight: 600;
+    text-align: left;
+    white-space: normal;
   }
   .code {
     font-size: 1.4rem;

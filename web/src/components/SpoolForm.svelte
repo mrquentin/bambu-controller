@@ -2,11 +2,25 @@
   import type { Spool, SpoolRequest } from '../../../shared/api.ts';
   import { MATERIALS, SPOOL } from '../../../shared/forms.ts';
   import { api } from '../lib/api';
-  import { t } from '../lib/i18n.svelte';
+  import { formatMoney } from '../lib/filament';
+  import { i18n, t } from '../lib/i18n.svelte';
   import { toast, toastError } from '../lib/toast.svelte';
 
   /** Add a spool (no `spool`) or edit one. */
-  let { spool, currency, onDone, onClose }: { spool: Spool | null; currency: string; onDone: (saved: Spool) => void; onClose: () => void } = $props();
+  let {
+    spool,
+    currency,
+    defaultPerKg = null,
+    onDone,
+    onClose,
+  }: {
+    spool: Spool | null;
+    currency: string;
+    /** Settings → Costs price per kg, used for spools without a price. */
+    defaultPerKg?: number | null;
+    onDone: (saved: Spool) => void;
+    onClose: () => void;
+  } = $props();
 
   // A copy of the spool being edited: changes only apply on save.
   // svelte-ignore state_referenced_locally
@@ -23,6 +37,19 @@
     archived: start ? start.archivedAt !== null : false,
   });
   let busy = $state(false);
+  // A material outside the usual list is typed in ("Other…").
+  const OTHER = '__other__';
+  const known = (m: string) => (MATERIALS as readonly string[]).includes(m);
+  let materialChoice = $state(known(form.material) ? form.material : OTHER);
+
+  /** "€" for EUR in the current locale (the code itself when there is no symbol). */
+  const symbol = $derived.by(() => {
+    try {
+      return new Intl.NumberFormat(i18n.locale, { style: 'currency', currency }).formatToParts(0).find((p) => p.type === 'currency')?.value ?? currency;
+    } catch {
+      return currency;
+    }
+  });
   // A new spool starts full: the remaining weight follows the spool weight until changed.
   let remainingTouched = $state(start !== null);
 
@@ -70,13 +97,29 @@
           {t('spools.name')}
           <input bind:value={form.name} maxlength={SPOOL.name.maxLength} placeholder={t('spools.namePlaceholder')} />
         </label>
-        <label class="field">
-          {t('spools.material')}
-          <input bind:value={form.material} list="materials" required maxlength={SPOOL.material.maxLength} />
-          <datalist id="materials">
-            {#each MATERIALS as m}<option value={m}></option>{/each}
-          </datalist>
-        </label>
+        <div class="material">
+          <label for="spool-material">{t('spools.material')}</label>
+          <select
+            id="spool-material"
+            value={materialChoice}
+            onchange={(e) => {
+              materialChoice = (e.currentTarget as HTMLSelectElement).value;
+              form.material = materialChoice === OTHER ? '' : materialChoice;
+            }}
+          >
+            {#each MATERIALS as m}<option value={m}>{m}</option>{/each}
+            <option value={OTHER}>{t('spools.materialOther')}</option>
+          </select>
+          {#if materialChoice === OTHER}
+            <input
+              bind:value={form.material}
+              required
+              maxlength={SPOOL.material.maxLength}
+              placeholder={t('spools.materialCustom')}
+              aria-label={t('spools.materialCustom')}
+            />
+          {/if}
+        </div>
         <label class="field">
           {t('spools.color')}
           <span class="color">
@@ -101,8 +144,11 @@
           />
         </label>
         <label class="field">
-          {t('spools.price', { currency })}
-          <input type="number" bind:value={form.price} min={SPOOL.price.min} max={SPOOL.price.max} step="0.01" placeholder={t('spools.pricePlaceholder')} />
+          {t('spools.price', { currency: symbol })}
+          <input type="number" bind:value={form.price} min={SPOOL.price.min} max={SPOOL.price.max} step="0.01" aria-describedby="spool-price-hint" />
+          <span class="muted small" id="spool-price-hint">
+            {defaultPerKg !== null ? t('spools.priceHint', { price: formatMoney(defaultPerKg, currency) }) : t('spools.priceHintNone')}
+          </span>
         </label>
       </div>
       <label class="field">
@@ -143,6 +189,19 @@
   .color input:not([type='color']) {
     flex: 1;
     color: var(--text);
+  }
+  /* Same look as label.field, with the custom material input under the select. */
+  .material {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 0.85rem;
+    color: var(--muted);
+  }
+  .material > select,
+  .material > input {
+    color: var(--text);
+    font-size: 0.95rem;
   }
   textarea {
     resize: vertical;

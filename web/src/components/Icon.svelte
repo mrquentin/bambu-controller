@@ -52,6 +52,8 @@
     info: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 11v5.5M12 7.8h.01',
     bell: 'M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15zM10 20.5a2 2 0 0 0 4 0',
     key: 'M7.5 10.5a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM10.3 11.7L20 2M16.5 5.5l3 3M14 8l2.5 2.5',
+    logout: 'M10 4H6a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h4M15 8l4 4-4 4M19 12H9.5',
+    search: 'M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13zM15.3 15.3L20 20',
   } as const;
   export type IconName = keyof typeof PATHS;
 </script>

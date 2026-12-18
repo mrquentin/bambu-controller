@@ -346,6 +346,10 @@ export interface PrinterSummary {
   nozzleTarget: number | null;
   bed: number | null;
   bedTarget: number | null;
+  /** Chamber temperature, when the printer reports one. */
+  chamber: number | null;
+  /** How the camera is reached ('none': no camera to show). */
+  camera: CameraKind;
   hmsCount: number;
 }
 

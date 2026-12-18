@@ -11,6 +11,8 @@
   import { can } from '../lib/session.svelte';
   import { toast, toastError } from '../lib/toast.svelte';
   import Icon from '../components/Icon.svelte';
+  import IconButton from '../components/IconButton.svelte';
+  import PageHeader from '../components/PageHeader.svelte';
   import SpoolForm from '../components/SpoolForm.svelte';
 
   let spools = $state<Spool[] | null>(null);
@@ -62,8 +64,11 @@
   const archived = $derived((spools ?? []).filter((s) => s.archivedAt !== null));
   const shown = $derived(showArchived ? archived : active);
   const leftG = $derived(active.reduce((sum, s) => sum + s.remainingG, 0));
-  const priced = $derived(active.filter((s) => s.price !== null && s.weightG > 0));
-  const value = $derived(priced.length ? priced.reduce((sum, s) => sum + (s.price! * s.remainingG) / s.weightG, 0) : null);
+  /** Price per gram: the spool's own price, else the default price per kg (Settings → Costs). */
+  const perGram = (s: Spool) =>
+    s.price !== null && s.weightG > 0 ? s.price / s.weightG : costs?.filamentPerKg != null ? costs.filamentPerKg / 1000 : null;
+  const priced = $derived(active.filter((s) => perGram(s) !== null));
+  const value = $derived(priced.length ? priced.reduce((sum, s) => sum + perGram(s)! * s.remainingG, 0) : null);
   const low = $derived(active.filter((s) => s.remainingG / s.weightG < 0.15).length);
 
   async function load() {
@@ -128,13 +133,13 @@
 </script>
 
 <div class="container stack">
-  <div class="row">
-    <h1>{t('filament.title')}</h1>
-    <span class="spacer"></span>
-    {#if can('operator')}
-      <button class="primary" onclick={() => (editing = 'new')}><Icon name="plus" size={16} /> {t('spools.add')}</button>
-    {/if}
-  </div>
+  <PageHeader title={t('filament.title')}>
+    {#snippet actions()}
+      {#if can('operator')}
+        <button class="primary" onclick={() => (editing = 'new')}><Icon name="plus" size={16} /> {t('spools.add')}</button>
+      {/if}
+    {/snippet}
+  </PageHeader>
 
   {#if error}<div class="alert error">{error}</div>{/if}
 
@@ -144,17 +149,24 @@
     <section class="tiles">
       <div class="card tile">
         <span class="muted small">{t('filament.activeSpools')}</span>
-        <strong>{active.length}</strong>
+        <strong class="num">{active.length}</strong>
         {#if low}<span class="small tone-warn">{t('filament.low', { count: low })}</span>{/if}
       </div>
       <div class="card tile">
         <span class="muted small">{t('filament.left')}</span>
-        <strong>{formatGrams(leftG)}</strong>
+        <strong class="num">{formatGrams(leftG)}</strong>
       </div>
-      <div class="card tile">
-        <span class="muted small">{t('filament.value')}</span>
-        <strong>{formatMoney(value, currency)}</strong>
-      </div>
+      {#if value !== null}
+        <div class="card tile">
+          <span class="muted small">{t('filament.value')}</span>
+          <strong class="num">{formatMoney(value, currency)}</strong>
+        </div>
+      {:else if can('admin')}
+        <a class="card tile tile-link" href="#/settings/costs">
+          <span class="muted small">{t('filament.value')}</span>
+          <span class="small">{t('filament.setPrices')}</span>
+        </a>
+      {/if}
     </section>
 
     <section class="card stack">
@@ -192,12 +204,9 @@
                     {#if tray.remainPercent !== null}<span class="spacer"></span><span class="muted small">{t('unit.percent', { value: tray.remainPercent })}</span>{/if}
                   </div>
                   {#if spool}
-                    <div class="small spool-line" title={spoolName(spool)}>
-                      <span class="swatch small-swatch" style="background:{spool.color}"></span>
-                      <span class="ellipsis">{spoolName(spool)}</span>
-                    </div>
+                    <div class="small spool-line ellipsis" title={spoolName(spool)}>{spoolName(spool)}</div>
                     <div class="progress thin"><div style="width:{pct(spool)}%"></div></div>
-                    <span class="muted small">{t('filament.ofWeight', { left: formatGrams(spool.remainingG), total: formatGrams(spool.weightG) })}</span>
+                    <span class="muted small num">{t('filament.ofWeight', { left: formatGrams(spool.remainingG), total: formatGrams(spool.weightG) })}</span>
                   {:else}
                     {#if tray.material}
                       <span class="small tone-warn">{t('filament.notInInventory')}</span>
@@ -222,7 +231,7 @@
                       <option value="">{t('filament.noSpoolOption')}</option>
                       {#each options(tray) as s (s.id)}
                         <option value={s.id}>
-                          {spoolName(s)} · {s.material} · {formatGrams(s.remainingG)}{location(s) && s.id !== spool?.id ? ` (${location(s)})` : ''}
+                          {spoolName(s)} · {formatGrams(s.remainingG)}{location(s) && s.id !== spool?.id ? ` (${location(s)})` : ''}
                         </option>
                       {/each}
                     </select>
@@ -255,7 +264,7 @@
               <th>{t('filament.price')}</th>
               <th>{t('filament.location')}</th>
               <th>{t('filament.lastUsed')}</th>
-              <th></th>
+              <th><span class="visually-hidden">{t('history.actions')}</span></th>
             </tr>
           </thead>
           <tbody>
@@ -270,17 +279,17 @@
                 </td>
                 <td data-label={t('filament.remaining')}>
                   <div class="progress thin" class:low={pct(s) < 15}><div style="width:{pct(s)}%"></div></div>
-                  <span class="small">{t('filament.ofWeight', { left: formatGrams(s.remainingG), total: formatGrams(s.weightG) })}</span>
+                  <span class="small num">{t('filament.ofWeight', { left: formatGrams(s.remainingG), total: formatGrams(s.weightG) })}</span>
                 </td>
-                <td class="small" data-label={t('filament.price')}>{s.price === null ? '—' : formatMoney(s.price, currency)}</td>
-                <td class="small" data-label={t('filament.location')}>{location(s) ?? '—'}</td>
-                <td class="small" data-label={t('filament.lastUsed')} title={s.lastUsedAt ? formatDate(s.lastUsedAt) : undefined}>
-                  {s.lastUsedAt ? formatTimeAgo(s.lastUsedAt) : t('common.never')}
+                <td class="small num" class:unset={s.price === null} data-label={t('filament.price')}>{s.price === null ? '—' : formatMoney(s.price, currency)}</td>
+                <td class="small" class:unset={location(s) === null} data-label={t('filament.location')}>{location(s) ?? '—'}</td>
+                <td class="small" class:unset={!s.lastUsedAt} data-label={t('filament.lastUsed')} title={s.lastUsedAt ? formatDate(s.lastUsedAt) : undefined}>
+                  {#if s.lastUsedAt}{formatTimeAgo(s.lastUsedAt)}{:else}<span class="muted">{t('common.never')}</span>{/if}
                 </td>
                 <td class="actions">
                   {#if can('operator')}
-                    <button class="small" onclick={() => (editing = s)}>{t('common.edit')}</button>
-                    <button class="small ghost" onclick={() => remove(s)} title={t('common.delete')} aria-label={t('common.delete')}>✕</button>
+                    <IconButton icon="pencil" label={t('spools.edit')} variant="ghost" size="small" onclick={() => (editing = s)} />
+                    <IconButton icon="trash" label={t('common.delete')} variant="ghost" size="small" onclick={() => remove(s)} />
                   {/if}
                 </td>
               </tr>
@@ -344,6 +353,7 @@
   <SpoolForm
     spool={editing === 'new' ? null : editing}
     {currency}
+    defaultPerKg={costs?.filamentPerKg ?? null}
     onClose={() => (editing = null)}
     onDone={() => {
       editing = null;
@@ -367,9 +377,13 @@
     border-radius: var(--radius-sm);
   }
   .tiles {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    display: flex;
+    flex-wrap: wrap;
     gap: 16px;
+  }
+  .tiles > .tile {
+    flex: 1 1 180px;
+    min-width: 0;
   }
   .tile {
     display: flex;
@@ -408,9 +422,7 @@
     padding: 6px 8px;
   }
   .spool-line {
-    display: flex;
-    align-items: center;
-    gap: 6px;
+    font-weight: 500;
     min-width: 0;
   }
   .ellipsis {
@@ -422,14 +434,20 @@
     width: 18px;
     height: 18px;
     border-radius: 50%;
-    border: 2px solid var(--border);
     flex: none;
     display: inline-block;
+    /* A ring that shows on white and black filament, in both themes. */
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--text) 30%, transparent);
   }
-  .small-swatch {
-    width: 12px;
-    height: 12px;
-    border-width: 1px;
+  .tile-link {
+    color: inherit;
+  }
+  .tile-link .small {
+    color: var(--accent);
+  }
+  .tile-link:hover {
+    border-color: var(--hover-border);
+    text-decoration: none;
   }
   .progress.thin {
     height: 6px;
@@ -453,13 +471,21 @@
     text-align: right;
     white-space: nowrap;
   }
-  .actions > * {
-    margin-left: 4px;
+  .actions :global(.icon-btn) {
+    display: inline-flex;
+    margin-left: 2px;
+    vertical-align: middle;
   }
   @media (max-width: 700px) {
     .tiles {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 12px;
+      gap: 8px;
+    }
+    .tiles > .tile {
+      flex-basis: 96px;
+      padding: 10px 12px;
+    }
+    .tile strong {
+      font-size: 1.15rem;
     }
     .spools thead {
       display: none;
@@ -485,6 +511,10 @@
     .spools td[data-label] {
       grid-column: 1 / -1;
       color: var(--muted);
+    }
+    /* Phones: leave out the lines with nothing to say ("Price: —", "Last used: never"). */
+    .spools td.unset {
+      display: none;
     }
     .spools td[data-label]:not(:nth-child(2))::before {
       content: attr(data-label) ': ';
