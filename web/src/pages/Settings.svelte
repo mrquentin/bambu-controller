@@ -139,8 +139,8 @@
     {@render about()}
   {:else}
     {#if phone}
+      <!-- The section's own card heading names it; a second big title here would repeat it. -->
       <a class="back" href="#/settings"><Icon name="chevron-left" size={18} />{t('nav.settings')}</a>
-      <PageHeader title={t(TITLES[current])} />
     {:else}
       <PageHeader title={t('nav.settings')} />
     {/if}
@@ -342,7 +342,7 @@
     gap: 2px;
     align-self: flex-start;
     margin-left: -4px;
-    margin-bottom: -10px;
+    margin-bottom: 8px;
     padding: 6px 8px 6px 2px;
     color: var(--muted);
     font-size: 0.9rem;

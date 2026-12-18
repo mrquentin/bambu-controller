@@ -29,7 +29,6 @@
     video: 'M3 6.5h12v11H3zM15 10.5l6-3.5v10l-6-3.5',
     expand: 'M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5',
     external: 'M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5',
-    ethernet: 'M4 9h16v8H4zM8 17v3M16 17v3M12 17v3M7 9V6h10v3',
     // Directions
     'chevron-up': 'M6 15l6-6 6 6',
     'chevron-down': 'M6 9l6 6 6-6',
