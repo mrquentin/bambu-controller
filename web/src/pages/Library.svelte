@@ -307,7 +307,7 @@
     {/each}
   </div>
 
-  <div class="card stack" id="library-panel" role="tabpanel" aria-labelledby="library-tab-{ROOTS.findIndex((r) => r.path === root)}">
+  <div class="card stack table-panel" id="library-panel" role="tabpanel" aria-labelledby="library-tab-{ROOTS.findIndex((r) => r.path === root)}">
     <div class="toolbar">
       <PathCrumbs label={t('library.location')} icon={rootInfo.path === LIBRARY_PRINTS ? 'file' : 'film'} {crumbs} onnavigate={(dir) => load(dir)} />
       <span class="spacer"></span>
@@ -472,6 +472,7 @@
 <style>
   /* A file list stays readable on very wide screens. */
   .library {
+    container: library / inline-size;
     max-width: calc(1440px + 2 * var(--page-pad));
   }
   .summary {
@@ -500,6 +501,10 @@
     font-size: 1.15rem;
   }
   .tab {
+    display: grid;
+    grid-row: span 3;
+    grid-template-rows: subgrid;
+    grid-template-columns: minmax(0, 1fr);
     position: relative;
     cursor: pointer;
   }
@@ -508,6 +513,10 @@
     border-color: var(--hover-border);
   }
   .tab .tab-name {
+    flex-wrap: nowrap;
+    align-items: flex-start;
+    overflow-wrap: anywhere;
+    text-wrap: balance;
     color: var(--muted);
     font-weight: 500;
   }
@@ -589,10 +598,12 @@
     gap: 10px;
     text-align: left;
   }
-  @media (max-width: 700px) {
+  @container library (max-width: 680px) {
     .summary {
       grid-template-columns: minmax(0, 1fr);
     }
+  }
+  @media (max-width: 700px) {
     .search {
       width: 100%;
     }

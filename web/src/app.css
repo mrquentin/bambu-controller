@@ -82,6 +82,7 @@ h2,
 h3 {
   margin: 0;
   font-weight: 600;
+  text-wrap: balance;
 }
 
 h1 {
@@ -189,6 +190,18 @@ pre {
    equal-width digits so the text doesn't jitter. */
 .num {
   font-variant-numeric: tabular-nums;
+}
+
+/* Wrap between readings so a layer count or ETA stays together. */
+.job-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 2px 12px;
+}
+
+.job-meta > span {
+  overflow-wrap: anywhere;
 }
 
 /* Hidden but still read by screen readers. */
@@ -501,6 +514,29 @@ label.field > select {
   background: color-mix(in srgb, var(--info) 10%, transparent);
 }
 
+.table-panel,
+.card:has(> table.stacked) {
+  container: table-panel / inline-size;
+}
+
+@container table-panel (max-width: 650px) {
+  /* Tables of `.stacked` rows: the first cell takes the full width, the rest share the next line. */
+  table.stacked tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    border-bottom: 1px solid var(--border);
+    padding: 6px 0;
+  }
+  table.stacked td {
+    overflow-wrap: anywhere;
+    border-bottom: none;
+    padding: 2px 4px;
+  }
+  table.stacked td:first-child {
+    grid-column: 1 / -1;
+  }
+}
+
 table {
   width: 100%;
   border-collapse: collapse;
@@ -619,6 +655,12 @@ a.tap {
 /* ---------- Small screens ---------- */
 
 @media (max-width: 700px) {
+  p,
+  .alert,
+  .page-header .sub {
+    text-wrap: pretty;
+  }
+
   :root {
     --page-pad: 12px;
   }
@@ -626,21 +668,6 @@ a.tap {
   .topbar {
     padding: 8px 12px;
     gap: 8px;
-  }
-
-  /* Tables of `.stacked` rows: the first cell takes the full width, the rest share the next line. */
-  table.stacked tr {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    border-bottom: 1px solid var(--border);
-    padding: 6px 0;
-  }
-  table.stacked td {
-    border-bottom: none;
-    padding: 2px 4px;
-  }
-  table.stacked td:first-child {
-    grid-column: 1 / -1;
   }
 
   .card {

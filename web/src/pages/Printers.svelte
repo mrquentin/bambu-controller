@@ -169,10 +169,9 @@
                     <b class="num">{t('unit.percent', { value: p.percent ?? 0 })}</b>
                   </div>
                   <div class="progress"><div style="width:{p.percent ?? 0}%"></div></div>
-                  <div class="row small muted job-line">
-                    <span class="num">{t('job.layer', { layer: p.layer ?? '—', total: p.totalLayers ?? '—' })}</span>
-                    <span class="spacer"></span>
-                    <span class="num">
+                  <div class="job-meta small muted num">
+                    <span>{t('job.layer', { layer: p.layer ?? '—', total: p.totalLayers ?? '—' })}</span>
+                    <span>
                       {t('job.left', { time: formatDuration(p.remainingMinutes) })}{#if eta}&nbsp;· {t('job.eta', { time: eta })}{/if}
                     </span>
                   </div>

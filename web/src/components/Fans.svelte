@@ -29,7 +29,7 @@
     <h2>{t('fans.title')}</h2>
     {#if heatbreak !== null}<span class="muted small num">{t('fans.heatbreak', { value: t('unit.percent', { value: heatbreak }) })}</span>{/if}
   </header>
-  <div class="stack">
+  <div class="fans">
     {#each fans as fan (fan.id)}
       {@const shown = dragging[fan.id] ?? fan.value ?? 0}
       <div class="fan">
@@ -53,18 +53,23 @@
 </section>
 
 <style>
+  .fans {
+    display: grid;
+    grid-template-columns: minmax(min-content, 110px) minmax(0, 1fr) 44px;
+    gap: 10px;
+  }
   .fan {
     display: grid;
-    grid-template-columns: 110px 1fr 44px;
+    grid-column: 1 / -1;
+    grid-template-columns: subgrid;
     align-items: center;
-    gap: 10px;
   }
   .pct {
     text-align: right;
   }
   @media (max-width: 420px) {
-    .fan {
-      grid-template-columns: 84px 1fr 40px;
+    .fans {
+      grid-template-columns: minmax(min-content, 84px) minmax(0, 1fr) 40px;
       gap: 8px;
     }
   }

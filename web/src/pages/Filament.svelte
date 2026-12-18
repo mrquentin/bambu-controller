@@ -245,7 +245,7 @@
       <p class="muted small" style="margin:0">{t('filament.loadedHint')}</p>
     </section>
 
-    <section class="card stack">
+    <section class="card stack table-panel">
       <header style="margin:0">
         <h2>{t('filament.spools')}</h2>
         <div class="row">
@@ -487,6 +487,8 @@
     .tile strong {
       font-size: 1.15rem;
     }
+  }
+  @container table-panel (max-width: 720px) {
     .spools thead {
       display: none;
     }
@@ -500,6 +502,7 @@
     .spools td {
       border-bottom: none;
       padding: 0 4px;
+      overflow-wrap: anywhere;
     }
     .spools td.what {
       grid-column: 1;
