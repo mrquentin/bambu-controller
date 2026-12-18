@@ -4,6 +4,7 @@
   import { amsHumidityLabel, trayColor } from '../lib/bambu';
   import { t } from '../lib/i18n.svelte';
   import { confirmAction } from '../lib/confirm.svelte';
+  import Icon from './Icon.svelte';
 
   let { state: s, online, send }: { state: Record<string, any>; online: boolean; send: SendFn } = $props();
 
@@ -41,9 +42,9 @@
       <div class="unit">
         <div class="row small muted">
           <b style="color:var(--text)">AMS {Number(unit.id) >= 128 ? `HT ${Number(unit.id) - 127}` : Number(unit.id) + 1}</b>
-          {#if unit.humidity_raw}<span>💧 {unit.humidity_raw}%</span>
-          {:else if unit.humidity}<span>💧 {amsHumidityLabel(unit.humidity) ?? unit.humidity}</span>{/if}
-          {#if unit.temp && unit.temp !== '0.0'}<span>🌡 {t('unit.celsius', { value: unit.temp })}</span>{/if}
+          {#if unit.humidity_raw}<span class="stat num" title={t('ams.humidity')}><Icon name="droplet" size={14} />{t('unit.percent', { value: unit.humidity_raw })}</span>
+          {:else if unit.humidity}<span class="stat" title={t('ams.humidity')}><Icon name="droplet" size={14} />{amsHumidityLabel(unit.humidity) ?? unit.humidity}</span>{/if}
+          {#if unit.temp && unit.temp !== '0.0'}<span class="stat num" title={t('ams.temperature')}><Icon name="thermometer" size={14} />{t('unit.celsius', { value: unit.temp })}</span>{/if}
         </div>
         <div class="trays">
           {#each unit.tray ?? [] as tray (tray.id)}
@@ -56,12 +57,13 @@
               onclick={() => load(Number(unit.id), Number(tray.id))}
               title={empty ? t('ams.emptySlot') : t('ams.loadTray', { name: tray.tray_sub_brands || tray.tray_type })}
             >
-              <span class="swatch" style="background:{empty ? 'transparent' : trayColor(tray.tray_color)}"></span>
+              <span class="swatch" class:none={empty} style="background:{empty ? 'transparent' : trayColor(tray.tray_color)}"></span>
               <span class="type">{empty ? t('ams.empty') : tray.tray_type}</span>
               <span class="muted brand">{tray.tray_sub_brands || ' '}</span>
-              {#if !empty && typeof tray.remain === 'number' && tray.remain >= 0}
-                <span class="muted small">{t('unit.percent', { value: tray.remain })}</span>
-              {/if}
+              <!-- Always present so every slot has the same rows. -->
+              <span class="muted small num remain">
+                {#if !empty && typeof tray.remain === 'number' && tray.remain >= 0}{t('unit.percent', { value: tray.remain })}{:else if !empty}—{/if}
+              </span>
             </button>
           {/each}
         </div>
@@ -72,7 +74,7 @@
     {#if external}
       <div class="row small">
         <span class="muted">{t('ams.external')}</span>
-        <span class="swatch" style="background:{external.tray_type ? trayColor(external.tray_color) : 'transparent'}"></span>
+        <span class="swatch" class:none={!external.tray_type} style="background:{external.tray_type ? trayColor(external.tray_color) : 'transparent'}"></span>
         <span>{external.tray_type || t('ams.empty')}</span>
         {#if trayNow === EXTERNAL_TRAY}<span class="badge plain tone-ok">{t('ams.loaded')}</span>{/if}
       </div>
@@ -111,12 +113,26 @@
     border-color: var(--accent);
     box-shadow: inset 0 0 0 1px var(--accent);
   }
+  .stat {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+  }
+  /* The ring keeps black spools visible on the dark theme, and white ones on the light theme. */
   .swatch {
     width: 26px;
     height: 26px;
     border-radius: 50%;
-    border: 2px solid var(--border);
+    box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--text) 45%, transparent);
     display: inline-block;
+    flex: none;
+  }
+  .swatch.none {
+    border: 1.5px dashed var(--muted);
+    box-shadow: none;
+  }
+  .remain {
+    min-height: 1.3em;
   }
   .row .swatch {
     width: 16px;

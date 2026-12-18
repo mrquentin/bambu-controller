@@ -2,7 +2,6 @@
   import type { PrinterDetail } from '../../../shared/api.ts';
   import type { SendFn } from '../lib/api';
   import { formatDate, t } from '../lib/i18n.svelte';
-  import Trans from './Trans.svelte';
 
   let { log, online, send }: { log: PrinterDetail['log']; online: boolean; send: SendFn } = $props();
 
@@ -26,9 +25,7 @@
     <input class="mono" style="flex:1" placeholder={t('console.placeholder')} aria-label="G-code" bind:value={gcode} disabled={!online} />
     <button disabled={!online || !gcode.trim()}>{t('console.send')}</button>
   </form>
-  <p class="muted small" style="margin:0">
-    <Trans key="console.warning">{#snippet command()}<code>gcode_line</code>{/snippet}</Trans>
-  </p>
+  <p class="muted small" style="margin:0">{t('console.warning')}</p>
 
   <details bind:open>
     <summary class="small muted">{t('console.log', { count: log.length })}</summary>
