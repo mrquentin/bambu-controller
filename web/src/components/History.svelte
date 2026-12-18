@@ -202,7 +202,7 @@
       </section>
     {/if}
 
-    <section class="card stack">
+    <section class="card stack table-panel">
       <header style="margin:0">
         <h2>{t('history.jobs')}</h2>
         <IconButton icon="refresh" label={t('common.reload')} variant="ghost" size="small" onclick={load} />
@@ -248,7 +248,7 @@
           </tbody>
         </table>
 
-        <!-- Phones: one dense block per job instead of the wide table. -->
+          <!-- Narrow panels: one block per job instead of the wide table. -->
         <ul class="job-cards">
           {#each jobs as job (job.id)}
             {@const st = jobStatusInfo(job.status)}
@@ -259,17 +259,17 @@
                 <span class="job-card-name">{job.task ?? t('common.untitled')}</span>
                 <span class="badge tone-{st.tone}">{st.label}</span>
               </div>
-              <div class="muted small num">
-                {[
+              <div class="job-meta muted small num">
+                {#each [
                   printerId === undefined ? job.printerName : null,
                   (job.observedMidway ? '≤ ' : '') + day(job.startedAt),
                   (job.observedMidway ? '≥ ' : '') + formatMs(job.durationMs),
                   layersText(job),
                   used !== '—' ? used : null,
                   cost !== null ? formatMoney(cost, currency) : null,
-                ]
-                  .filter(Boolean)
-                  .join(' · ')}
+                ].filter(Boolean) as detail}
+                  <span>{detail}</span>
+                {/each}
               </div>
               {#if (job.libraryTimelapse || (job.timelapse && job.printerId !== null)) || (!jobOpen(job.status) && can('operator'))}
                 <div class="job-card-actions">{@render actions(job)}</div>
@@ -362,8 +362,9 @@
     padding: 10px 0;
     border-bottom: 1px solid var(--border);
   }
-  .job-cards li > .muted {
+  .job-meta {
     grid-column: 1;
+    justify-content: flex-start;
   }
   .job-card-head {
     display: flex;
@@ -381,7 +382,7 @@
     grid-row: 1 / span 2;
     display: flex;
   }
-  /* Phone: compact stat cards, three to a row, and the job blocks instead of the table. */
+  /* Phone: compact stat cards, three to a row. */
   @media (max-width: 700px) {
     .tiles {
       gap: 8px;
@@ -396,6 +397,8 @@
     .tile .small {
       font-size: 0.75rem;
     }
+  }
+  @container table-panel (max-width: 720px) {
     .jobs {
       display: none;
     }

@@ -101,9 +101,8 @@
         <b class="num" style="font-size:1.3rem">{t('unit.percent', { value: s.mc_percent ?? 0 })}</b>
       </div>
       <div class="progress"><div style="width:{s.mc_percent ?? 0}%"></div></div>
-      <div class="row small muted num">
+      <div class="job-meta small muted num">
         <span>{t('job.layer', { layer: s.layer_num ?? '—', total: s.total_layer_num ?? '—' })}</span>
-        <span class="spacer"></span>
         <span>{t('job.left', { time: formatDuration(s.mc_remaining_time) })}{eta ? ` · ${t('job.eta', { time: eta })}` : ''}</span>
       </div>
       {#if stage && active}<div class="small">{t('job.stage')} <b>{stage}</b></div>{/if}

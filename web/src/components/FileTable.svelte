@@ -3,7 +3,7 @@
   checkbox · name (folder / file / video / image icon) · size · modified ·
   row actions. Folders open on click, media open in the viewer, files can be
   selected (click, Ctrl / ⌘ + click, Shift + click, Ctrl / ⌘ + A, Escape).
-  On phones each row stacks: the name, then size, date and actions.
+  In narrow panels each row stacks: the name, then size, date and actions.
 
     <FileTable files={shown} {selection} {selectable} label={t('files.title')} onfolder={(f) => load(f.name)} onmedia={view}>
       {#snippet actions(f)}<IconButton icon="trash" label={t('common.delete')} variant="ghost" onclick={() => remove(f)} />{/snippet}
@@ -228,7 +228,7 @@
     justify-content: flex-end;
     gap: 4px;
   }
-  @media (max-width: 700px) {
+  @container table-panel (max-width: 760px) {
     .table-wrap {
       max-height: none;
       min-height: 0;
@@ -268,6 +268,12 @@
       grid-column: 2 / -1;
       width: auto;
     }
+    /* Keep distinguishing suffixes visible without relying on hover. */
+    .label {
+      display: block;
+      line-clamp: none;
+      -webkit-line-clamp: unset;
+    }
     td.size,
     td.when {
       grid-column: 2;
@@ -283,7 +289,7 @@
     td.when {
       grid-row: 3;
     }
-    /* Phones: the date without the time (the full one is in the tooltip). */
+    /* Compact rows: the date without the time (the full one is in the tooltip). */
     .long {
       display: none;
     }

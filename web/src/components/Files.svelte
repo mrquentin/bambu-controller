@@ -204,7 +204,7 @@
 
 </script>
 
-<section class="card stack files">
+<section class="card stack files table-panel">
   <header style="margin:0">
     <div class="title">
       <h2>{t('files.title')}</h2>

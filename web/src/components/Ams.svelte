@@ -96,11 +96,15 @@
   }
   .trays {
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: 8px;
   }
   .tray {
-    flex-direction: column;
+    display: grid;
+    grid-row: span 4;
+    grid-template-rows: subgrid;
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: center;
     gap: 4px;
     padding: 10px 6px;
     white-space: normal;
@@ -132,6 +136,7 @@
     box-shadow: none;
   }
   .remain {
+    align-self: stretch;
     min-height: 1.3em;
   }
   .row .swatch {
@@ -139,10 +144,12 @@
     height: 16px;
   }
   .type {
+    overflow-wrap: anywhere;
     font-weight: 600;
     font-size: 0.9rem;
   }
   .brand {
+    text-wrap: balance;
     font-size: 0.72rem;
     overflow-wrap: anywhere;
     text-align: center;
