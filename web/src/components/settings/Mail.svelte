@@ -4,6 +4,7 @@
   import { i18n, t } from '../../lib/i18n.svelte';
   import { session } from '../../lib/session.svelte';
   import { toast, toastError } from '../../lib/toast.svelte';
+  import SetupHelp from './SetupHelp.svelte';
 
   let status = $state<{ enabled: boolean; from: string | null; publicUrl: string | null } | null>(null);
   let sending = $state(false);
@@ -62,14 +63,17 @@
       </span>
     </div>
   {:else if status}
-    <p style="margin:0">{t('mail.disabledHint')}</p>
-    <table>
-      <tbody>
-        {#each VARIABLES as [name, key]}
-          <tr><td><code>{name}</code></td><td class="muted small">{t(key)}</td></tr>
-        {/each}
-      </tbody>
-    </table>
+    <p class="muted small" style="margin:0">{t('mail.disabledHint')}</p>
+    <SetupHelp guide="email-optional">
+      <p>{t('mail.setupIntro')}</p>
+      <table>
+        <tbody>
+          {#each VARIABLES as [name, key]}
+            <tr><td><code>{name}</code></td><td class="muted">{t(key)}</td></tr>
+          {/each}
+        </tbody>
+      </table>
+    </SetupHelp>
   {/if}
 </section>
 
@@ -86,9 +90,5 @@
   .facts dd {
     margin: 0;
     overflow-wrap: anywhere;
-  }
-  td:first-child {
-    white-space: nowrap;
-    vertical-align: top;
   }
 </style>

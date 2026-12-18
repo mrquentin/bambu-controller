@@ -6,6 +6,7 @@
   import { formatDate, formatTimeAgo, t } from '../../lib/i18n.svelte';
   import { orToast, toast, toastError } from '../../lib/toast.svelte';
   import { createPasskey, passkeyCancelled, passkeysSupported, suggestedPasskeyName } from '../../lib/webauthn';
+  import EmptyState from '../EmptyState.svelte';
   import RecoveryCodes from './RecoveryCodes.svelte';
 
   /** `onChange`: after adding or removing a passkey. */
@@ -152,8 +153,12 @@
         {/each}
       </tbody>
     </table>
-  {:else}
-    <p class="muted small" style="margin:0">{t('passkeys.none')}</p>
+  {:else if !adding}
+    <EmptyState compact icon="key" title={t('passkeys.none')} text={t('passkeys.noneHint')}>
+      {#snippet action()}
+        {#if supported}<button class="primary" onclick={openAdd}>{t('passkeys.add')}</button>{/if}
+      {/snippet}
+    </EmptyState>
   {/if}
 
   {#if supported && passkeys !== null && passkeys.length < ACCOUNT.maxPasskeys}
@@ -176,7 +181,7 @@
           <button type="button" class="ghost" onclick={() => (adding = false)}>{t('common.cancel')}</button>
         </div>
       </form>
-    {:else}
+    {:else if passkeys.length}
       <div><button class="primary" onclick={openAdd}>{t('passkeys.add')}</button></div>
     {/if}
   {/if}

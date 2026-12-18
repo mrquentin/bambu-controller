@@ -6,6 +6,8 @@
   import { formatDate, t } from '../../lib/i18n.svelte';
   import { session } from '../../lib/session.svelte';
   import { toast, toastError } from '../../lib/toast.svelte';
+  import FileButton from '../FileButton.svelte';
+  import SetupHelp from './SetupHelp.svelte';
 
   const { minLength, maxLength } = BACKUP.passphrase;
 
@@ -27,10 +29,11 @@
     }
   }
 
-  let file = $state<File | null>(null);
-  let fileInput = $state<HTMLInputElement>();
+  let files = $state<File[] | null>(null);
+  const file = $derived(files?.[0] ?? null);
   let passphrase = $state('');
   let importing = $state(false);
+  const ready = $derived(!!file && passphrase.length > 0);
 
   async function importBackup(event: SubmitEvent) {
     event.preventDefault();
@@ -49,6 +52,7 @@
       body.append('file', file);
       const res = await api<BackupRestoreResult>('/api/backup/import', { body });
       passphrase = '';
+      files = null;
       toast(
         t('backup.restored', {
           date: formatDate(res.createdAt),
@@ -91,18 +95,21 @@
     <p class="muted small" style="margin:0">{t('backup.importHint')}</p>
     <label class="field">
       {t('backup.file')}
-      <input
-        type="file"
-        accept=".json,.gz,application/json,application/gzip"
-        bind:this={fileInput}
-        onchange={() => (file = fileInput?.files?.[0] ?? null)}
-        required
-      />
+      <FileButton accept=".json,.gz,application/json,application/gzip" bind:files required />
     </label>
     <label class="field">
       {t('backup.passphrase')}
       <input type="password" bind:value={passphrase} autocomplete="off" maxlength={maxLength} required />
     </label>
-    <div><button class="danger" disabled={importing || !file}>{importing ? t('login.pleaseWait') : t('backup.restore')}</button></div>
+    <div class="row">
+      <button class="danger" disabled={importing || !ready} aria-describedby={ready ? undefined : 'restore-needs'}>
+        {importing ? t('login.pleaseWait') : t('backup.restore')}
+      </button>
+      {#if !ready}<span id="restore-needs" class="muted small">{t('backup.needFile')}</span>{/if}
+    </div>
+    <SetupHelp guide="backup-and-restore">
+      <p>{t('backup.setupExport')}</p>
+      <p>{t('backup.setupRestore')}</p>
+    </SetupHelp>
   </form>
 </section>

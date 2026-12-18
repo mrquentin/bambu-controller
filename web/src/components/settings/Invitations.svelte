@@ -7,6 +7,7 @@
   import { formatDate, formatTimeAgo, i18n, t } from '../../lib/i18n.svelte';
   import { session } from '../../lib/session.svelte';
   import { orToast, toast, toastError } from '../../lib/toast.svelte';
+  import EmptyState from '../EmptyState.svelte';
   import LinkReveal from './LinkReveal.svelte';
 
   let links = $state<AccountLinkInfo[]>([]);
@@ -122,7 +123,7 @@
       </tbody>
     </table>
   {:else}
-    <p class="muted small" style="margin:0">{t('users.noPending')}</p>
+    <EmptyState compact icon="info" title={t('users.noPending')} text={t('users.noPendingHint')} />
   {/if}
 </section>
 

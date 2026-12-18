@@ -57,9 +57,11 @@ test('the account menu leads to settings, whose side menu switches sections', as
   await expect(card(page, 'Security log')).toBeVisible();
   await expect(card(page, 'Change password')).toHaveCount(0);
 
-  // Without SMTP, the Email section explains how to set it up.
+  // Without SMTP, the Email section explains how to set it up, under "Setup help".
   await sections.getByRole('link', { name: 'Email' }).click();
   await expect(card(page, 'Email').getByText('Not set up')).toBeVisible();
+  await expect(page.getByText('SMTP_HOST')).toBeHidden();
+  await card(page, 'Email').getByText('Setup help').click();
   await expect(page.getByText('SMTP_HOST')).toBeVisible();
 
   // Escape closes the menu.

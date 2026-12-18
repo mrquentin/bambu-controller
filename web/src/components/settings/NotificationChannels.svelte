@@ -13,6 +13,10 @@
   import { confirmAction } from '../../lib/confirm.svelte';
   import { formatTimeAgo, t, type MessageKey } from '../../lib/i18n.svelte';
   import { orToast, toast, toastError } from '../../lib/toast.svelte';
+  import EmptyState from '../EmptyState.svelte';
+  import IconButton from '../IconButton.svelte';
+  import RowMenu from './RowMenu.svelte';
+  import SetupHelp from './SetupHelp.svelte';
 
   /** Admins: server-wide notification channels (ntfy, Gotify, Discord, Telegram, webhook). */
   const DEFAULT_EVENTS: PushPreferences = { finished: true, failed: true, paused: true, hms: true, started: false };
@@ -122,7 +126,7 @@
 <section class="card stack">
   <header style="margin:0">
     <h2>{t('channels.title')}</h2>
-    {#if !draft}<button class="small primary" onclick={startNew}>{t('channels.add')}</button>{/if}
+    {#if !draft && channels.length}<button class="small primary" onclick={startNew}>{t('channels.add')}</button>{/if}
   </header>
   <p class="muted small" style="margin:0">{t('channels.intro')}</p>
 
@@ -196,17 +200,28 @@
               <button class="small" onclick={() => sendTest(c)} disabled={testing === c.id}>
                 {testing === c.id ? t('login.pleaseWait') : t('channels.test')}
               </button>
-              <button class="small ghost" onclick={() => toggle(c)}>{c.enabled ? t('channels.disable') : t('channels.enable')}</button>
-              <button class="small ghost" onclick={() => startEdit(c)}>{t('common.edit')}</button>
-              <button class="small danger" onclick={() => remove(c)}>{t('common.delete')}</button>
+              <IconButton icon="pencil" size="small" variant="ghost" label={t('channels.editTitle', { name: c.name })} onclick={() => startEdit(c)} />
+              <RowMenu
+                label={t('settings.moreFor', { name: c.name })}
+                items={[
+                  { label: c.enabled ? t('channels.disable') : t('channels.enable'), onclick: () => toggle(c) },
+                  { label: t('common.delete'), onclick: () => remove(c), danger: true },
+                ]}
+              />
             </td>
           </tr>
         {/each}
       </tbody>
     </table>
   {:else if loaded && !draft}
-    <p class="muted small" style="margin:0">{t('channels.none')}</p>
+    <EmptyState icon="bell" title={t('channels.none')} text={t('channels.noneHint')}>
+      {#snippet action()}<button class="primary" onclick={startNew}>{t('channels.add')}</button>{/snippet}
+    </EmptyState>
   {/if}
+
+  <SetupHelp guide="notification-channels">
+    <p>{t('channels.setupLinks')}</p>
+  </SetupHelp>
 </section>
 
 <style>
@@ -239,9 +254,10 @@
   }
   .actions {
     text-align: right;
+    white-space: nowrap;
   }
-  .actions button {
-    margin: 2px 0;
+  .actions > :global(*) {
+    vertical-align: middle;
   }
   .error-text {
     color: var(--danger-text);
