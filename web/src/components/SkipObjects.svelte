@@ -6,6 +6,7 @@
   import { decodePickMap, objectAt } from '../lib/skip-objects';
   import { t } from '../lib/i18n.svelte';
   import { confirmAction } from '../lib/confirm.svelte';
+  import IconButton from './IconButton.svelte';
 
   let {
     printerId,
@@ -176,7 +177,7 @@
       <h2 id="skip-title">{t('job.skipObjects')}</h2>
       <span class="spacer"></span>
       {#if job}<span class="muted small">{t('skip.plate', { plate: job.plate })}</span>{/if}
-      <button class="small ghost" onclick={onClose} title={t('common.closeEsc')} aria-label={t('common.close')}>✕</button>
+      <IconButton icon="close" label={t('common.closeEsc')} variant="ghost" size="small" tip="bottom" onclick={onClose} />
     </header>
 
     {#if loading && !job}

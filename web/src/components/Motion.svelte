@@ -5,6 +5,7 @@
   import { nozzles } from '../lib/bambu';
   import { t } from '../lib/i18n.svelte';
   import { confirmAction } from '../lib/confirm.svelte';
+  import Icon from './Icon.svelte';
 
   let { state: s, online, send }: { state: Record<string, any>; online: boolean; send: SendFn } = $props();
 
@@ -27,7 +28,7 @@
   }
 </script>
 
-<section class="card stack">
+<section class="card stack motion">
   <header style="margin:0">
     <h2>{t('motion.title')}</h2>
     <div class="row">
@@ -42,25 +43,24 @@
   <div class="pads">
     <div class="xy">
       <span></span>
-      <button onclick={() => jog('Y', 1)} {disabled} title="Y+">▲<small>Y+</small></button>
+      <button onclick={() => jog('Y', 1)} {disabled} title="Y+"><Icon name="chevron-up" size={18} /><small>Y+</small></button>
       <span></span>
-      <button onclick={() => jog('X', -1)} {disabled} title="X-">◀<small>X-</small></button>
-      <button onclick={home} {disabled} title={t('motion.home')} aria-label={t('motion.home')}>⌂</button>
-      <button onclick={() => jog('X', 1)} {disabled} title="X+">▶<small>X+</small></button>
+      <button onclick={() => jog('X', -1)} {disabled} title="X−"><Icon name="chevron-left" size={18} /><small>X−</small></button>
+      <button onclick={home} {disabled} title={t('motion.home')} aria-label={t('motion.home')}><Icon name="home" size={20} /></button>
+      <button onclick={() => jog('X', 1)} {disabled} title="X+"><Icon name="chevron-right" size={18} /><small>X+</small></button>
       <span></span>
-      <button onclick={() => jog('Y', -1)} {disabled} title="Y-">▼<small>Y-</small></button>
+      <button onclick={() => jog('Y', -1)} {disabled} title="Y−"><Icon name="chevron-down" size={18} /><small>Y−</small></button>
       <span></span>
     </div>
     <div class="z">
-      <button onclick={() => jog('Z', 1)} {disabled} title={t('motion.zUp')}>Z+<small>{t('motion.apart')}</small></button>
-      <button onclick={() => jog('Z', -1)} {disabled} title={t('motion.zDown')}>Z−<small>{t('motion.closer')}</small></button>
+      <button onclick={() => jog('Z', 1)} {disabled} title={t('motion.zUp')}><Icon name="chevron-up" size={16} />Z+<small>{t('motion.apart')}</small></button>
+      <button onclick={() => jog('Z', -1)} {disabled} title={t('motion.zDown')}><Icon name="chevron-down" size={16} />Z−<small>{t('motion.closer')}</small></button>
     </div>
   </div>
 
   <div class="stack" style="gap:6px">
-    <div class="row">
+    <div class="extruder">
       <span class="small muted">{t('motion.extruder')}</span>
-      <span class="spacer"></span>
       <select bind:value={extrudeAmount} style="width:auto" aria-label={t('motion.extruder')}>
         {#each [5, 10, 20, 50] as v}<option value={v}>{t('unit.mm', { value: v })}</option>{/each}
       </select>
@@ -72,6 +72,24 @@
 </section>
 
 <style>
+  .motion {
+    container-type: inline-size;
+  }
+  .extruder {
+    display: grid;
+    grid-template-columns: 1fr auto auto auto;
+    align-items: center;
+    gap: 8px;
+  }
+  /* Narrow card: label and amount, then the two actions side by side. */
+  @container (max-width: 400px) {
+    .extruder {
+      grid-template-columns: 1fr 1fr;
+    }
+    .extruder select {
+      justify-self: end;
+    }
+  }
   .pads {
     flex: 1;
     display: flex;
@@ -101,7 +119,11 @@
     font-size: 1.05rem;
   }
   .pads small {
-    font-size: 0.65rem;
+    font-size: 0.68rem;
+    line-height: 1.1;
     color: var(--muted);
+  }
+  .z button {
+    line-height: 1.1;
   }
 </style>

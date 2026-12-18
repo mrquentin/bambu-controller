@@ -1,13 +1,16 @@
 <script lang="ts">
-  import type { PrinterDetail } from '../../../shared/api.ts';
+  import type { JobPage, PrintJob, PrinterDetail } from '../../../shared/api.ts';
   import { LIGHT_NODES, type LightNode } from '../../../shared/commands.ts';
   import { jobActive, jobPrinting, printErrorCode } from '../../../shared/printer.ts';
-  import type { SendFn } from '../lib/api';
+  import { api, type SendFn } from '../lib/api';
+  import { jobStatusInfo } from '../lib/history';
+  import { printerPage } from '../../../shared/pages.ts';
   import { SPEED_LEVELS, formatDuration, formatEta, gcodeStateInfo, stageLabel } from '../lib/bambu';
   import { skipReplyError } from '../lib/skip-objects';
   import { toast } from '../lib/toast.svelte';
-  import { t, type MessageKey } from '../lib/i18n.svelte';
+  import { formatDate, formatTimeAgo, t, type MessageKey } from '../lib/i18n.svelte';
   import { confirmAction } from '../lib/confirm.svelte';
+  import Icon from './Icon.svelte';
   import SkipObjects from './SkipObjects.svelte';
   import Trans from './Trans.svelte';
 
@@ -28,6 +31,22 @@
   const lights = $derived<{ node: LightNode; mode: string }[]>(
     Array.isArray(s.lights_report) ? s.lights_report.filter((l: { node: string }) => (LIGHT_NODES as readonly string[]).includes(l.node)) : [],
   );
+
+  // With no job to show, the last one from the history fills the card.
+  const showsJob = $derived(active || s.gcode_state === 'FINISH' || s.gcode_state === 'FAILED');
+  // Primitive: the effect below only re-runs when the state really changes, not on every report.
+  const gcodeState = $derived<string | undefined>(s.gcode_state);
+  let lastJob = $state<PrintJob | null>(null);
+  $effect(() => {
+    if (showsJob) return;
+    void gcodeState;
+    let cancelled = false;
+    api<JobPage>(`/api/printers/${printerId}/history?limit=1`)
+      .then((page) => !cancelled && (lastJob = page.jobs[0] ?? null))
+      .catch(() => {});
+    return () => (cancelled = true);
+  });
+  const lastStatus = $derived(lastJob ? jobStatusInfo(lastJob.status) : null);
 
   async function stop() {
     const ok = await confirmAction({
@@ -74,15 +93,15 @@
     <span class="badge plain tone-{st.tone}">{st.label}</span>
   </header>
 
-  {#if active || s.gcode_state === 'FINISH' || s.gcode_state === 'FAILED'}
+  {#if showsJob}
     <div class="stack" style="gap:6px">
       <div class="row">
         <b class="task">{s.subtask_name || s.gcode_file || t('job.title')}</b>
         <span class="spacer"></span>
-        <b style="font-size:1.3rem">{t('unit.percent', { value: s.mc_percent ?? 0 })}</b>
+        <b class="num" style="font-size:1.3rem">{t('unit.percent', { value: s.mc_percent ?? 0 })}</b>
       </div>
       <div class="progress"><div style="width:{s.mc_percent ?? 0}%"></div></div>
-      <div class="row small muted">
+      <div class="row small muted num">
         <span>{t('job.layer', { layer: s.layer_num ?? '—', total: s.total_layer_num ?? '—' })}</span>
         <span class="spacer"></span>
         <span>{t('job.left', { time: formatDuration(s.mc_remaining_time) })}{eta ? ` · ${t('job.eta', { time: eta })}` : ''}</span>
@@ -91,36 +110,61 @@
       {#if s.print_error}<div class="alert error small">{t('job.printError', { code: printErrorCode(s.print_error) })}</div>{/if}
     </div>
   {:else}
-    <div class="muted small">
-      <Trans key="job.noActive">{#snippet files()}<b>{t('printer.tabFiles')}</b>{/snippet}</Trans>
-    </div>
+    {#if lastJob && lastStatus}
+      <div class="last">
+        <span class="muted small">{t('job.lastPrint')}</span>
+        <div class="row">
+          <b class="task">{lastJob.task || lastJob.gcodeFile || t('common.untitled')}</b>
+          <span class="badge plain tone-{lastStatus.tone}">{lastStatus.label}</span>
+        </div>
+        <span class="muted small" title={formatDate(lastJob.endedAt ?? lastJob.startedAt)}>
+          {formatTimeAgo(lastJob.endedAt ?? lastJob.startedAt)}
+        </span>
+      </div>
+    {/if}
+    <p class="muted small" style="margin:0">
+      <Trans key="job.noActive">
+        {#snippet files()}<a href={printerPage(printerId, 'files')}>{t('printer.tabFiles')}</a>{/snippet}
+        {#snippet library()}<a href="#/library">{t('nav.library')}</a>{/snippet}
+      </Trans>
+    </p>
   {/if}
 
-  <div class="row">
-    {#if paused}
-      <button class="primary" onclick={() => send({ action: 'resume' }, t('job.resumeRequested'))} disabled={!online}>▶ {t('job.resume')}</button>
-    {:else}
-      <button onclick={() => send({ action: 'pause' }, t('job.pauseRequested'))} disabled={!online || !active}>❚❚ {t('job.pause')}</button>
-    {/if}
-    <button class="danger" onclick={stop} disabled={!online || !active}>■ {t('job.stop')}</button>
-    {#if canSkip}
-      <button onclick={() => (skipOpen = true)} disabled={!online} title={t('job.skipObjectsTitle')}>⊘ {t('job.skipObjects')}</button>
-    {/if}
-    <span class="spacer"></span>
-    {#each lights as l (l.node)}
-      <button
-        class="small"
-        class:active={l.mode === 'on'}
-        onclick={() => send({ action: 'light', node: l.node, on: l.mode !== 'on' })}
-        disabled={!online}
-        title={t('job.toggleLight', { light: t(LIGHTS[l.node]) })}
-      >
-        💡 {t(LIGHTS[l.node])}
-      </button>
-    {:else}
-      <button class="small" onclick={() => send({ action: 'light', node: 'chamber_light', on: true })} disabled={!online}>💡 {t('common.on')}</button>
-      <button class="small" onclick={() => send({ action: 'light', node: 'chamber_light', on: false })} disabled={!online}>{t('common.off')}</button>
-    {/each}
+  <div class="controls">
+    <div class="row actions">
+      {#if paused}
+        <button class="primary" onclick={() => send({ action: 'resume' }, t('job.resumeRequested'))} disabled={!online}>
+          <Icon name="play" size={16} />{t('job.resume')}
+        </button>
+      {:else}
+        <button onclick={() => send({ action: 'pause' }, t('job.pauseRequested'))} disabled={!online || !active}>
+          <Icon name="pause" size={16} />{t('job.pause')}
+        </button>
+      {/if}
+      <button class="danger" onclick={stop} disabled={!online || !active}><Icon name="stop" size={16} />{t('job.stop')}</button>
+      {#if canSkip}
+        <button onclick={() => (skipOpen = true)} disabled={!online} title={t('job.skipObjectsTitle')}>{t('job.skipObjects')}</button>
+      {/if}
+    </div>
+    <div class="lights">
+      {#each lights as l (l.node)}
+        <button
+          class="small"
+          class:active={l.mode === 'on'}
+          aria-pressed={l.mode === 'on'}
+          onclick={() => send({ action: 'light', node: l.node, on: l.mode !== 'on' })}
+          disabled={!online}
+          title={t('job.toggleLight', { light: t(LIGHTS[l.node]) })}
+        >
+          <Icon name="lightbulb" size={16} /><span class="label">{t(LIGHTS[l.node])}</span>
+        </button>
+      {:else}
+        <button class="small" onclick={() => send({ action: 'light', node: 'chamber_light', on: true })} disabled={!online}>
+          <Icon name="lightbulb" size={16} />{t('common.on')}
+        </button>
+        <button class="small" onclick={() => send({ action: 'light', node: 'chamber_light', on: false })} disabled={!online}>{t('common.off')}</button>
+      {/each}
+    </div>
   </div>
 
   <div class="stack" style="gap:6px;margin-top:auto">
@@ -160,9 +204,42 @@
   .job {
     container-type: inline-size;
   }
+  .controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 16px;
+  }
+  .lights {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .last {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 10px 12px;
+    border-radius: var(--radius-sm);
+    background: var(--card-2);
+  }
   @container (max-width: 460px) {
     .speeds {
       grid-template-columns: repeat(2, 1fr);
+    }
+    /* Narrow card: the light toggles share one row in equal columns. */
+    .lights {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(0, 1fr));
+      width: 100%;
+    }
+    .lights button {
+      min-width: 0;
+      height: 100%;
+      white-space: normal;
+      line-height: 1.2;
+      text-align: left;
     }
   }
 </style>

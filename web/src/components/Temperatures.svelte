@@ -29,6 +29,8 @@
   const chamberTemp = (temp: number): PrinterCommand => ({ action: 'chamberTemp', temp });
 
   const fmt = (v: number | null) => (v === null ? '—' : t('unit.degrees', { value: Math.round(v) }));
+  /** "/ 220°", or "· off" when the heater has no target. */
+  const target = (v: number | null) => (v === 0 ? `· ${t('temp.off')}` : `/ ${fmt(v)}`);
 </script>
 
 <section class="card">
@@ -39,7 +41,7 @@
       <div class="heater">
         <div>
           <div class="muted small">{n.label}</div>
-          <div class="value">{fmt(n.current)} <span class="muted small">/ {fmt(n.target)}</span></div>
+          <div class="value num">{fmt(n.current)} <span class="muted small">{target(n.target)}</span></div>
         </div>
         <form class="row" onsubmit={(e) => { e.preventDefault(); apply(key, nozzleTemp(n)); }}>
           <input type="number" min={LIMITS.nozzleTemp.min} max={LIMITS.nozzleTemp.max} placeholder="°C" aria-label={n.label} bind:value={inputs[key]} disabled={!online} />
@@ -53,7 +55,7 @@
     <div class="heater">
       <div>
         <div class="muted small">{t('temp.bed')}</div>
-        <div class="value">{fmt(s.bed_temper ?? null)} <span class="muted small">/ {fmt(s.bed_target_temper ?? null)}</span></div>
+        <div class="value num">{fmt(s.bed_temper ?? null)} <span class="muted small">{target(s.bed_target_temper ?? null)}</span></div>
       </div>
       <form class="row" onsubmit={(e) => { e.preventDefault(); apply('bed', bedTemp); }}>
         <input type="number" min={LIMITS.bedTemp.min} max={LIMITS.bedTemp.max} placeholder="°C" aria-label={t('temp.bed')} bind:value={inputs.bed} disabled={!online} />
@@ -67,9 +69,9 @@
       <div class="heater">
         <div>
           <div class="muted small">{t('temp.chamber')}</div>
-          <div class="value">
+          <div class="value num">
             {fmt(ch.current)}
-            {#if chamberControl}<span class="muted small">/ {fmt(ch.target)}</span>{/if}
+            {#if chamberControl}<span class="muted small">{target(ch.target)}</span>{/if}
           </div>
         </div>
         {#if chamberControl}
