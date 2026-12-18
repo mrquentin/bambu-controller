@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import type { PrinterTray, ProjectPlate, ProjectPreview } from '../../../shared/api.ts';
   import { matchTrays, sameMaterial } from '../../../shared/filament.ts';
+  import { projectName } from '../../../shared/files.ts';
   import { PLATE, type PrintRequest } from '../../../shared/forms.ts';
   import { EXTERNAL_TRAY } from '../../../shared/printer.ts';
   import { api } from '../lib/api';
@@ -9,6 +10,7 @@
   import { estimateCost, formatGrams, formatKwh, formatMoney } from '../lib/filament';
   import { t } from '../lib/i18n.svelte';
   import { toast, toastError } from '../lib/toast.svelte';
+  import Icon from './Icon.svelte';
   import Trans from './Trans.svelte';
 
   /**
@@ -40,6 +42,8 @@
   let busy = $state(false);
 
   const q = (p: string) => encodeURIComponent(p);
+  /** The project's name (its file name without .gcode.3mf); the full path goes under it. */
+  const fileName = $derived(path.split('/').pop() ?? path);
   const from = $derived(source === 'library' ? '&source=library' : '');
 
   onMount(async () => {
@@ -133,8 +137,13 @@
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div class="modal-backdrop" onclick={(e) => e.target === e.currentTarget && onClose()}>
   <div class="modal stack" role="dialog" aria-modal="true" aria-labelledby="print-title">
-    <h2 id="print-title">{t('files.startPrint')}</h2>
-    <code class="small path">{path}</code>
+    <div class="head">
+      <h2 id="print-title">{t('files.startPrint')}</h2>
+      <p class="file">
+        <b title={fileName}>{projectName(fileName)}</b>
+        <span class="muted small path">{path}</span>
+      </p>
+    </div>
 
     {#if !preview && !loadError}
       <p class="muted">{t('print.reading')}</p>
@@ -186,18 +195,22 @@
           {#each plate.filaments as f (f.slot)}
             {@const tr = trayOf(mapping[f.slot] ?? -1)}
             <div class="map-row">
-              <span class="swatch" style="background:{f.color ?? 'transparent'}" title={f.color ?? ''}></span>
-              <span class="slot">
-                <b>{f.material ?? '?'}</b>
-                <span class="muted small">{t('print.slot', { slot: f.slot })} · {formatGrams(f.usedG)}</span>
+              <span class="from">
+                <span class="swatch" style="background:{f.color ?? 'transparent'}" title={f.color ?? ''}></span>
+                <span class="slot">
+                  <b>{f.material ?? '?'}</b>
+                  <span class="muted small">{t('print.slot', { slot: f.slot })} · {formatGrams(f.usedG)}</span>
+                </span>
               </span>
-              <span class="arrow muted">→</span>
-              <span class="swatch" style="background:{tr?.color ?? 'transparent'}"></span>
-              <select bind:value={mapping[f.slot]} aria-label={t('print.trayFor', { slot: f.slot })} disabled={!loaded.length}>
+              <span class="to">
+                <span class="arrow muted"><Icon name="arrow-right" size={16} /></span>
+                <span class="swatch" style="background:{tr?.color ?? 'transparent'}"></span>
+                <select bind:value={mapping[f.slot]} aria-label={t('print.trayFor', { slot: f.slot })} disabled={!loaded.length}>
                 <option value={-1}>{loaded.length ? t('print.noTray') : t('print.noTrays')}</option>
                 {#each amsTrays as option (option.tray)}<option value={option.tray}>{trayText(option)}</option>{/each}
                 {#if external}<option value={external.tray}>{trayText(external)}</option>{/if}
-              </select>
+                </select>
+              </span>
             </div>
           {/each}
         </div>
@@ -236,8 +249,24 @@
   .modal {
     width: min(600px, 100%);
   }
+  .head {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .file {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin: 0;
+    min-width: 0;
+  }
+  .file b {
+    font-size: 1.05rem;
+    overflow-wrap: anywhere;
+  }
   .path {
-    word-break: break-all;
+    overflow-wrap: anywhere;
   }
   .plates {
     display: grid;
@@ -269,9 +298,10 @@
     border-radius: var(--radius-sm);
     background: var(--bg);
   }
+  /* Up to five facts: one row in the dialog, two on phones. */
   .facts {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(92px, 1fr));
     gap: 8px 16px;
     margin: 0;
   }
@@ -287,9 +317,19 @@
   }
   .map-row {
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto auto minmax(0, 1.4fr);
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+    align-items: center;
+    gap: 8px 12px;
+  }
+  .from,
+  .to {
+    display: flex;
     align-items: center;
     gap: 8px;
+    min-width: 0;
+  }
+  .arrow {
+    display: inline-flex;
   }
   .slot {
     display: flex;
@@ -301,6 +341,7 @@
     width: 100%;
   }
   .swatch {
+    flex: none;
     width: 18px;
     height: 18px;
     border-radius: 50%;
@@ -315,18 +356,20 @@
     padding: 8px 0 0 4px;
     gap: 6px;
   }
-  @media (max-width: 480px) {
+  /* Phones: the slicer's filament, then → tray on the line under it (never split). */
+  @media (max-width: 520px) {
     .map-row {
-      grid-template-columns: auto minmax(0, 1fr);
+      grid-template-columns: minmax(0, 1fr);
+      gap: 6px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--border);
     }
-    .map-row .arrow {
-      display: none;
+    .map-row:last-child {
+      border-bottom: none;
+      padding-bottom: 0;
     }
-    .map-row select {
-      grid-column: 1 / -1;
-    }
-    .map-row .swatch:nth-of-type(2) {
-      display: none;
+    .to {
+      padding-left: 4px;
     }
   }
 </style>
