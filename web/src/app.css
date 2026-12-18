@@ -19,10 +19,10 @@
   --accent: light-dark(#0d7343, #19b26b);
   --accent-2: light-dark(#0a5e37, #13985a);
   --on-accent: light-dark(#ffffff, #04130b);
-  --info: light-dark(#1a60c8, #3d8bfd);
+  --info: light-dark(#1a60c8, #4c94fd);
   --warn: light-dark(#965800, #f0a531);
   --on-warn: light-dark(#ffffff, #111111);
-  --danger: light-dark(#c42a30, #e5484d);
+  --danger: light-dark(#c42a30, #f06569);
   --danger-text: light-dark(#a82228, #ff8f92);
   --ok: light-dark(#0d7343, #30c27b);
   --shadow: light-dark(rgb(20 30 40 / 15%), rgb(0 0 0 / 40%));

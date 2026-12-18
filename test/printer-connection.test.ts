@@ -175,6 +175,8 @@ describe('PrinterConnection against an MQTT broker', () => {
     assert.ok(conn.lastReportAt > 0);
     assert.equal(conn.summary().percent, 12);
     assert.equal(conn.summary().nozzle, 220);
+    assert.equal(conn.summary().chamber, null, 'no chamber temperature in the report');
+    assert.equal(conn.summary().camera, 'none');
     assert.equal('access_code' in conn.snapshot().printer, false, 'the access code never leaves the server');
   });
 

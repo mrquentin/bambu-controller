@@ -20,6 +20,7 @@
   import Timelapses from './pages/Timelapses.svelte';
   import Dock from './components/Dock.svelte';
   import Icon from './components/Icon.svelte';
+  import EmptyState from './components/EmptyState.svelte';
   import { dock, toggleDock } from './lib/dock.svelte';
   import AccountMenu from './components/AccountMenu.svelte';
   import AccountLink from './pages/AccountLink.svelte';
@@ -209,7 +210,13 @@
       {:else if detail}
         {#key detail.id}<PrinterDetail id={detail.id} tab={detail.tab} />{/key}
       {:else}
-        <div class="empty">{t('app.notFound')} <a href="#/">{t('app.backToPrinters')}</a></div>
+        <div class="container">
+          <EmptyState icon="search" card title={t('app.notFound')} text={t('app.notFoundHint')}>
+            {#snippet action()}
+              <a class="btn primary" href="#/"><Icon name="printer" size={16} /> {t('app.backToPrinters')}</a>
+            {/snippet}
+          </EmptyState>
+        </div>
       {/if}
     </main>
   </div>

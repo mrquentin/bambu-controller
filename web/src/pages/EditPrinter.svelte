@@ -8,6 +8,8 @@
   import { t } from '../lib/i18n.svelte';
   import { confirmAction } from '../lib/confirm.svelte';
   import PrinterForm, { type PrinterFormValue } from '../components/PrinterForm.svelte';
+  import PageHeader from '../components/PageHeader.svelte';
+  import Icon from '../components/Icon.svelte';
 
   let { id }: { id: number } = $props();
 
@@ -59,27 +61,39 @@
 </script>
 
 <div class="container form stack">
-  <div class="row">
-    <div class="stack" style="gap:0">
-      <nav class="crumbs" aria-label={t('common.breadcrumb')}>
-        <a href="#/">{t('nav.printers')}</a><span>›</span>
-        <a href={printerPage(id)}>{printerName || t('editPrinter.printer')}</a><span>›</span>
-      </nav>
-      <h1>{t('editPrinter.title')}</h1>
-    </div>
-  </div>
+  <PageHeader
+    title={t('editPrinter.title')}
+    crumbs={[
+      { label: t('nav.printers'), href: '#/' },
+      { label: printerName || t('editPrinter.printer'), href: printerPage(id) },
+    ]}
+  />
   {#if error}<div class="alert error">{error}</div>{/if}
   {#if form}
     <section class="card">
       <PrinterForm bind:value={form} editing submitLabel={t('editPrinter.save')} onSubmit={save} />
     </section>
-    <section class="card row">
+    <section class="card danger-zone" aria-labelledby="danger-zone-title">
       <div class="stack" style="gap:2px">
-        <h2>{t('editPrinter.removeTitle')}</h2>
+        <h2 id="danger-zone-title">{t('editPrinter.removeTitle')}</h2>
         <span class="muted small">{t('editPrinter.removeHint')}</span>
       </div>
-      <span class="spacer"></span>
-      <button class="danger" onclick={remove}>{t('common.remove')}</button>
+      <button class="danger" onclick={remove}><Icon name="trash" size={16} /> {t('editPrinter.removeTitle')}</button>
     </section>
   {/if}
 </div>
+
+<style>
+  .danger-zone {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px 16px;
+    border-color: color-mix(in srgb, var(--danger) 45%, var(--border));
+    background: color-mix(in srgb, var(--danger) 4%, var(--card));
+  }
+  .danger-zone h2 {
+    color: var(--danger-text);
+  }
+</style>

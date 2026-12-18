@@ -6,6 +6,7 @@ import type { ConnectionStatus } from '../../shared/printer.ts';
 import { HttpError } from '../http-error.ts';
 import { log } from '../log.ts';
 import * as cmd from './commands.ts';
+import { cameraKindFor } from './models.ts';
 import { nextDelay } from './backoff.ts';
 import { JobTracker, jobSnapshot, type PrinterEvent } from './job-events.ts';
 import { describeTlsError, printerTlsOptions, type PrinterEndpoint } from './tls.ts';
@@ -692,7 +693,17 @@ export class PrinterConnection extends EventEmitter {
       nozzleTarget: temp(s.nozzle_target_temper),
       bed: temp(s.bed_temper),
       bedTarget: temp(s.bed_target_temper),
+      chamber: chamberTemp(s),
+      camera: cameraKindFor(this.row.model, this.row.camera),
       hmsCount: Array.isArray(s.hms) ? s.hms.length : 0,
     };
   }
+}
+
+/** Chamber temperature: packed in device.ctc on recent models (low 16 bits), else chamber_temper. */
+function chamberTemp(s: Record<string, any>): number | null {
+  const packed = s.device?.ctc?.info?.temp;
+  if (typeof packed === 'number') return packed & 0xffff;
+  const v = typeof s.chamber_temper === 'string' ? Number(s.chamber_temper) : s.chamber_temper;
+  return typeof v === 'number' && Number.isFinite(v) ? Math.round(v) : null;
 }
