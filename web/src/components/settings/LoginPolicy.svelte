@@ -4,6 +4,7 @@
   import { api } from '../../lib/api';
   import { t } from '../../lib/i18n.svelte';
   import { orToast, toast, toastError } from '../../lib/toast.svelte';
+  import SetupHelp from './SetupHelp.svelte';
 
   /** Admins: which roles must use two-factor authentication, and how OIDC sign-in is set up (environment, read-only). */
   let info = $state<LoginPolicyInfo | null>(null);
@@ -38,7 +39,7 @@
   {:else}
     <form class="stack" onsubmit={save}>
       <fieldset class="stack">
-        <legend class="hidden-legend">{t('policy.twoFactorTitle')}</legend>
+        <legend class="visually-hidden">{t('policy.twoFactorTitle')}</legend>
         {#each TWO_FACTOR_POLICIES as p}
           <label class="choice">
             <input type="radio" name="require-2fa" value={p} bind:group={choice} />
@@ -50,7 +51,10 @@
         {/each}
       </fieldset>
       <p class="muted small" style="margin:0">{t('policy.twoFactorHow')}</p>
-      <div><button class="primary" disabled={busy || choice === info.requireTwoFactor}>{t('common.save')}</button></div>
+      <div class="row">
+        <button class="primary" disabled={busy || choice === info.requireTwoFactor}>{t('common.save')}</button>
+        {#if choice === info.requireTwoFactor}<span class="muted small">{t('policy.unchanged')}</span>{/if}
+      </div>
     </form>
   {/if}
 </section>
@@ -78,6 +82,9 @@
     </dl>
   {:else if info}
     <p class="muted small" style="margin:0">{t('policy.oidcOff')}</p>
+    <SetupHelp guide="single-sign-on-with-openid-connect-oidc">
+      <p>{t('policy.oidcSetup')}</p>
+    </SetupHelp>
   {/if}
 </section>
 
@@ -88,22 +95,27 @@
     padding: 0;
     gap: 8px;
   }
-  .hidden-legend {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
   .choice {
     display: flex;
-    gap: 10px;
+    gap: 12px;
     align-items: flex-start;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
     cursor: pointer;
+    transition: border-color 0.12s, background 0.12s;
+  }
+  .choice:hover {
+    border-color: var(--hover-border);
+  }
+  .choice:has(input:checked) {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 8%, transparent);
   }
   .choice input {
-    margin-top: 4px;
+    width: 18px;
+    height: 18px;
+    margin: 1px 0 0;
   }
   .choice > span {
     display: flex;

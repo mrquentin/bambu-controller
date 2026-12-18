@@ -75,7 +75,9 @@ test('a user turns on two-factor authentication, then signs in with a code', asy
   await page.goto('/#/settings/users');
   const row = page.getByRole('row').filter({ hasText: USER.username });
   await expect(row.getByText('2FA', { exact: true })).toBeVisible();
-  await row.getByRole('button', { name: 'Reset 2FA' }).click();
+  // Less common actions are in the row's "more" menu.
+  await row.getByRole('button', { name: `More actions for ${USER.username}` }).click();
+  await page.getByRole('menuitem', { name: 'Reset 2FA' }).click();
   await page.getByRole('alertdialog').getByRole('button', { name: 'Reset 2FA' }).click();
   await expect(page.getByText(`Two-factor authentication reset for ${USER.username}`)).toBeVisible();
   await expect(row.getByText('2FA', { exact: true })).toHaveCount(0);

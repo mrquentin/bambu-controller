@@ -4,6 +4,7 @@
   import { api } from '../../lib/api';
   import { t } from '../../lib/i18n.svelte';
   import { orToast } from '../../lib/toast.svelte';
+  import SetupHelp from './SetupHelp.svelte';
 
   /** Admins: MQTT / Home Assistant bridge and Prometheus metrics, both set up from the environment (read-only). */
   let status = $state<IntegrationsStatus | null>(null);
@@ -61,21 +62,24 @@
     {#if m.error}<div class="alert warn small">{t('integrations.mqttError', { error: m.error })}</div>{/if}
     <p class="muted small" style="margin:0">{t('integrations.mqttHint', { prefix: m.topicPrefix ?? '' })}</p>
   {:else if status}
-    <p class="small" style="margin:0">{t('integrations.mqttOff')}</p>
-    <table>
-      <tbody>
-        {#each MQTT_VARIABLES as [name, key]}
-          <tr><td><code>{name}</code></td><td class="muted small">{t(key)}</td></tr>
-        {/each}
-      </tbody>
-    </table>
+    <p class="muted small" style="margin:0">{t('integrations.mqttOff')}</p>
+    <SetupHelp guide="home-assistant-mqtt">
+      <p>{t('integrations.setupIntro')}</p>
+      <table>
+        <tbody>
+          {#each MQTT_VARIABLES as [name, key]}
+            <tr><td><code>{name}</code></td><td class="muted">{t(key)}</td></tr>
+          {/each}
+        </tbody>
+      </table>
+    </SetupHelp>
   {/if}
 </section>
 
 <section class="card stack">
   <header style="margin:0"><h2>{t('integrations.metricsTitle')}</h2></header>
   {#if status}
-    <p class="small" style="margin:0">{t('integrations.metricsHint', { path: status.metrics.path })}</p>
+    <p class="muted small" style="margin:0">{t('integrations.metricsHint', { path: status.metrics.path })}</p>
     <p class="small" style="margin:0"><a href="#/settings/tokens">{t('integrations.metricsToken')}</a></p>
     <div class="stack" style="gap:4px">
       <span class="muted small">{t('integrations.metricsExample')}</span>
@@ -97,10 +101,6 @@
   .facts dd {
     margin: 0;
     overflow-wrap: anywhere;
-  }
-  td:first-child {
-    white-space: nowrap;
-    vertical-align: top;
   }
   pre {
     margin: 0;

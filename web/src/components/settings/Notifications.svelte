@@ -8,6 +8,7 @@
   import { deviceName } from '../../lib/devices';
   import { confirmAction } from '../../lib/confirm.svelte';
   import Trans from '../Trans.svelte';
+  import SetupHelp from './SetupHelp.svelte';
 
 
   const blocker = pushBlocker();
@@ -122,10 +123,9 @@
       <Trans key="notif.insecure">
         {#snippet https()}<strong>HTTPS</strong>{/snippet}
         {#snippet localhost()}<code>localhost</code>{/snippet}
-        {#snippet certFile()}<code>TLS_CERT_FILE</code>{/snippet}
-        {#snippet keyFile()}<code>TLS_KEY_FILE</code>{/snippet}
       </Trans>
     </div>
+    <SetupHelp guide="notifications"><p>{t('notif.insecureSetup')}</p></SetupHelp>
   {:else if blocker === 'ios-not-installed'}
     <div class="alert info small">
       <Trans key="notif.ios">{#snippet share()}<strong>{t('notif.iosShare')}</strong>{/snippet}</Trans>

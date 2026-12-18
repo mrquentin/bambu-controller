@@ -7,7 +7,9 @@
   import { formatDate, formatTimeAgo, i18n, t } from '../../lib/i18n.svelte';
   import { session } from '../../lib/session.svelte';
   import { orToast, toast, toastError } from '../../lib/toast.svelte';
+  import IconButton from '../IconButton.svelte';
   import LinkReveal from './LinkReveal.svelte';
+  import RowMenu from './RowMenu.svelte';
 
   let { user }: { user: SessionUser } = $props();
 
@@ -109,6 +111,16 @@
     }
   }
 
+  /** Less common actions, in the row's "more" menu; deleting comes last. */
+  function rowActions(u: UserInfo) {
+    return [
+      ...(session.mail && u.email ? [{ label: t('users.emailReset'), onclick: () => createReset(u, true) }] : []),
+      { label: t('users.resetLink'), onclick: () => createReset(u, false) },
+      ...(u.twoFactor || u.passkeys ? [{ label: t('users.reset2fa'), onclick: () => resetTwoFactor(u) }] : []),
+      { label: t('common.delete'), onclick: () => remove(u), danger: true },
+    ];
+  }
+
   async function add(event: SubmitEvent) {
     event.preventDefault();
     try {
@@ -151,12 +163,17 @@
                 <button type="button" class="small ghost" onclick={() => (editing = null)}>{t('common.cancel')}</button>
               </form>
             {:else}
-              <div class="small">
+              <div class="small email">
                 <span class:muted={!u.email}>{u.email ?? t('users.noEmail')}</span>
                 {#if u.id !== user.id}
-                  <button class="small ghost edit" onclick={() => (editing = { id: u.id, email: u.email ?? '' })} aria-label={t('users.editEmailOf', { name: u.username })}>
-                    {t('common.edit')}
-                  </button>
+                  <IconButton
+                    icon="pencil"
+                    size="small"
+                    variant="ghost"
+                    class="edit"
+                    label={t('users.editEmailOf', { name: u.username })}
+                    onclick={() => (editing = { id: u.id, email: u.email ?? '' })}
+                  />
                 {/if}
               </div>
             {/if}
@@ -177,12 +194,7 @@
           <td class="actions">
             {#if u.id !== user.id}
               {#if u.accessRevoked}<button class="small" onclick={() => restoreAccess(u)}>{t('users.restoreAccess')}</button>{/if}
-              {#if session.mail && u.email}
-                <button class="small" onclick={() => createReset(u, true)}>{t('users.emailReset')}</button>
-              {/if}
-              <button class="small" onclick={() => createReset(u, false)}>{t('users.resetLink')}</button>
-              {#if u.twoFactor || u.passkeys}<button class="small" onclick={() => resetTwoFactor(u)}>{t('users.reset2fa')}</button>{/if}
-              <button class="small danger" onclick={() => remove(u)}>{t('common.delete')}</button>
+              <RowMenu label={t('settings.moreFor', { name: u.username })} items={rowActions(u)} />
             {/if}
           </td>
         </tr>
@@ -217,6 +229,9 @@
     text-align: right;
     white-space: nowrap;
   }
+  .actions > :global(*) {
+    vertical-align: middle;
+  }
   form > input {
     flex: 1 1 160px;
   }
@@ -228,9 +243,12 @@
     min-width: 0;
     flex: 1;
   }
-  button.edit {
-    padding: 0 6px;
-    min-height: 0;
+  .email {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    min-height: 32px;
+    overflow-wrap: anywhere;
   }
   .roles {
     display: grid;

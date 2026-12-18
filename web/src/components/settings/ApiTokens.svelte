@@ -7,12 +7,15 @@
   import { formatDate, formatTimeAgo, t } from '../../lib/i18n.svelte';
   import { can, session } from '../../lib/session.svelte';
   import { orToast, toast, toastError } from '../../lib/toast.svelte';
+  import EmptyState from '../EmptyState.svelte';
+  import { API_DOCS } from './links';
 
   /** The select's value for "no expiry". */
   const NEVER = 0;
 
   let mine = $state<ApiTokenInfo[]>([]);
   let all = $state<ApiTokenInfo[]>([]);
+  let loaded = $state(false);
   let draft = $state<{ name: string; role: Role; days: number }>({ name: '', role: 'viewer', days: API_TOKEN.defaultExpiryDays });
   let sending = $state(false);
   let created = $state<CreatedApiToken | null>(null);
@@ -25,6 +28,7 @@
 
   async function load() {
     mine = await orToast(api<ApiTokenInfo[]>('/api/tokens'), []);
+    loaded = true;
     if (isAdmin) all = await orToast(api<ApiTokenInfo[]>('/api/tokens/all'), []);
   }
   onMount(load);
@@ -137,10 +141,13 @@
         {#each mine as tk (tk.id)}{@render tokenRow(tk, false)}{/each}
       </tbody>
     </table>
-  {:else}
-    <p class="muted small" style="margin:0">{t('tokens.none')}</p>
+  {:else if loaded && !created}
+    <EmptyState compact icon="key" title={t('tokens.none')} text={t('tokens.noneHint')} />
   {/if}
-  <p class="muted small" style="margin:0">{t('tokens.usage')}</p>
+  <p class="muted small" style="margin:0">
+    {t('tokens.usage')}
+    <a class="tap" href={API_DOCS} target="_blank" rel="noreferrer">{t('tokens.apiDocs')} <span aria-hidden="true">↗</span></a>
+  </p>
 </section>
 
 {#if isAdmin}
