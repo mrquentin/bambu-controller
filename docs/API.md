@@ -69,7 +69,7 @@ available to tokens).
 | GET | `/api/v1/health` | none | `{ ok, version }` |
 | GET | `/api/v1/auth/state` | none | The authenticated user (`user.role` is the effective role) |
 | GET | `/api/v1/models` | viewer | Supported printer models |
-| GET | `/metrics` (also `/api/v1/metrics`) | viewer | Prometheus metrics (text format 0.0.4); see the README |
+| GET | `/metrics` (also `/api/v1/metrics`) | viewer | Prometheus metrics (text format 0.0.4); see [Prometheus setup](INTEGRATIONS.md#prometheus-metrics) |
 
 ### Printers
 
@@ -112,7 +112,7 @@ Commands (`action`, then its fields): `refresh`, `pause`, `resume`, `stop`,
 
 ### Library (files kept on the server)
 
-Paths are absolute, under `/prints` or `/timelapses` (see `LIBRARY_DIR` in the README).
+Paths are absolute, under `/prints` or `/timelapses` (see [library storage](STORAGE.md#library)).
 
 | Method | Path | Role | Description |
 |---|---|---|---|
@@ -184,24 +184,32 @@ Account and token management (`/api/v1/auth/password`, `/auth/email`, `/auth/ses
 
 ### curl
 
+In Bash, replace the example origin with your server address. Use the printer ID returned by
+the list request in place of `1`. The pause command affects a running job.
+
 ```bash
-TOKEN=bc_…   # Settings → API tokens
-BASE=http://printers.local:8080/api/v1
+read -rs -p "API token: " TOKEN
+echo
+BASE=https://printers.example.com/api/v1
 
 # Every printer with its state and progress
-curl -s -H "Authorization: Bearer $TOKEN" "$BASE/printers"
-
-# Pause printer 1 (operator token)
-curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
-  -d '{"action":"pause"}' "$BASE/printers/1/command"
+curl -fsS -H "Authorization: Bearer $TOKEN" "$BASE/printers"
 
 # Save a camera snapshot
-curl -s -H "Authorization: Bearer $TOKEN" -o snapshot.jpg "$BASE/printers/1/camera/snapshot"
+curl -fsS -H "Authorization: Bearer $TOKEN" -o snapshot.jpg "$BASE/printers/1/camera/snapshot"
+```
+
+Run this separately with an operator token when you intend to pause printer 1.
+
+```bash
+curl -fsS -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"action":"pause"}' "$BASE/printers/1/command"
 ```
 
 ### Home Assistant (REST sensor)
 
-A viewer token is enough. In `secrets.yaml`:
+Replace `https://printers.example.com` with your server origin in both examples.
+Save a viewer token in `secrets.yaml` for the sensors.
 
 ```yaml
 bambu_controller_auth: "Bearer bc_…"
@@ -212,7 +220,7 @@ In `configuration.yaml`, one request feeds several sensors (index `0` is the fir
 
 ```yaml
 rest:
-  - resource: http://printers.local:8080/api/v1/printers
+  - resource: https://printers.example.com/api/v1/printers
     headers:
       Authorization: !secret bambu_controller_auth
     scan_interval: 30
@@ -240,15 +248,15 @@ rest:
         device_class: connectivity
 ```
 
-To control the printer from Home Assistant, use an **operator** token with a `rest_command`:
+To control the printer from Home Assistant, use an **operator** token with a `rest_command`. Store it separately in `secrets.yaml` as `bambu_controller_operator_auth` with the same `Bearer ` prefix.
 
 ```yaml
 rest_command:
   printer_pause:
-    url: http://printers.local:8080/api/v1/printers/1/command
+    url: https://printers.example.com/api/v1/printers/1/command
     method: post
     headers:
-      Authorization: !secret bambu_controller_auth
+      Authorization: !secret bambu_controller_operator_auth
     content_type: application/json
     payload: '{"action":"pause"}'
 ```
