@@ -26,36 +26,36 @@ services:
       # TRUST_PROXY: "true"     # when behind one reverse proxy (or the number of proxies, or their CIDR)
       # TLS_CERT_FILE: /certs/fullchain.pem   # or terminate HTTPS here
       # TLS_KEY_FILE: /certs/privkey.pem
-      # Optional email (invitations, password resets); see README:
+      # Optional email (invitations, password resets); see docs/ACCOUNTS.md:
       # SMTP_HOST: smtp.example.com
       # SMTP_PORT: "587"
       # SMTP_USER: printers@example.com
       # SMTP_PASSWORD: ${SMTP_PASSWORD}
       # SMTP_FROM: "Bambu Controller <printers@example.com>"
       # PUBLIC_URL: https://printers.example.com
-      # Optional sign-in by a reverse proxy (Authelia, Authentik…); see README:
+      # Optional sign-in by a reverse proxy (Authelia, Authentik…); see docs/ACCOUNTS.md:
       # AUTH_PROXY_HEADER: Remote-User
-      # AUTH_PROXY_TRUSTED: 172.18.0.0/16   # the proxy's address(es), required
+      # AUTH_PROXY_TRUSTED: 172.18.0.5   # the proxy's address(es), required
       # AUTH_PROXY_AUTO_CREATE: "true"
       # AUTH_PROXY_DEFAULT_ROLE: viewer
-      # Optional single sign-on with an OIDC provider (needs PUBLIC_URL); see README:
+      # Optional single sign-on with an OIDC provider (needs PUBLIC_URL); see docs/ACCOUNTS.md:
       # OIDC_ISSUER: https://auth.example.com/application/o/printers/
       # OIDC_CLIENT_ID: bambu-controller
       # OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET}
       # OIDC_LABEL: Authentik
       # OIDC_AUTO_CREATE: "true"
-      # Optional MQTT bridge with Home Assistant discovery; see README:
+      # Optional MQTT bridge with Home Assistant discovery; see docs/INTEGRATIONS.md:
       # MQTT_URL: mqtt://homeassistant.local:1883
       # MQTT_USERNAME: bambu
       # MQTT_PASSWORD: ${MQTT_PASSWORD}
       # Optional: keep the data in your PostgreSQL server instead of data/ (empty database,
-      # owned by this user); see README:
+      # owned by this user); see docs/STORAGE.md:
       # DATABASE_URL: postgres://bambu@db.lan:5432/bambu?sslmode=require
       # DATABASE_PASSWORD: ${DATABASE_PASSWORD}
     volumes:
       - ./data:/data
       # Optional: keep the library (files moved off the printers) elsewhere, e.g. on a NAS.
-      # The folders must be writable by uid 1000; see README → Library.
+      # The folders must be writable by uid 1000; see docs/STORAGE.md#library.
       # - /mnt/nas/3d/prints:/data/library/prints
       # - /mnt/nas/3d/timelapses:/data/library/timelapses
     # Container hardening

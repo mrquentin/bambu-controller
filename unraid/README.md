@@ -1,7 +1,7 @@
 # Bambu Controller – Unraid template
 
 Unraid Community Applications template for **[Bambu Controller](https://github.com/mrquentin/bambu-controller)**:
-a self-hosted web app to monitor and control Bambu Lab 3D printers in LAN Only Mode (no cloud, no account).
+a self-hosted web app to monitor and control Bambu Lab 3D printers in LAN Only Mode (no Bambu cloud account required).
 
 | | |
 |---|---|
@@ -32,9 +32,11 @@ chown -R 99:100 /mnt/user/appdata/bambu-controller
 
 On each printer, enable **LAN Only Mode** (plus **Developer Mode** on recent firmware; on X1-series
 printers also **LAN Mode Liveview**). Open the web UI, create the first account and add the printers —
-they are discovered automatically.
+use discovery or [enter the printer details manually](../README.md#printer-setup).
 
 ## Configuration
+
+See [storage and migration](../docs/STORAGE.md) before moving an existing database or changing the encryption key.
 
 | Name | Type | Target | Default | Shown | Description |
 |---|---|---|---|---|---|

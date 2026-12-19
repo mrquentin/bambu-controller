@@ -147,4 +147,4 @@ Backups: the whole state is the `data/` directory (SQLite DB + `secret.key` when
 is unset). Back it up while the app is stopped, or use `sqlite3 .backup`; keep `APP_SECRET`
 separately — the DB is useless without it. Alternatively, Settings → Backup exports a
 passphrase-encrypted file that doesn't depend on `APP_SECRET`. Restoring it is also how to
-rotate `APP_SECRET` (see the README), instead of re-entering access codes.
+[rotate `APP_SECRET`](STORAGE.md#rotate-app_secret), instead of re-entering access codes.
