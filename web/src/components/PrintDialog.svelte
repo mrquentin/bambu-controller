@@ -9,6 +9,7 @@
   import { formatDuration } from '../lib/bambu';
   import { estimateCost, formatGrams, formatKwh, formatMoney } from '../lib/filament';
   import { t } from '../lib/i18n.svelte';
+  import { backdrop, modal } from '../lib/motion';
   import { toast, toastError } from '../lib/toast.svelte';
   import Icon from './Icon.svelte';
   import Trans from './Trans.svelte';
@@ -135,8 +136,8 @@
 <svelte:window onkeydown={(e) => e.key === 'Escape' && onClose()} />
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div class="modal-backdrop" onclick={(e) => e.target === e.currentTarget && onClose()}>
-  <div class="modal stack" role="dialog" aria-modal="true" aria-labelledby="print-title">
+<div class="modal-backdrop" transition:backdrop onclick={(e) => e.target === e.currentTarget && onClose()}>
+  <div class="modal stack" transition:modal role="dialog" aria-modal="true" aria-labelledby="print-title">
     <div class="head">
       <h2 id="print-title">{t('files.startPrint')}</h2>
       <p class="file">

@@ -6,6 +6,7 @@
   import { formatBytes } from '../lib/bambu';
   import { confirmAction } from '../lib/confirm.svelte';
   import { formatDate, t } from '../lib/i18n.svelte';
+  import { backdrop, modal } from '../lib/motion';
   import { can } from '../lib/session.svelte';
   import { Selection } from '../lib/selection.svelte';
   import { toast, toastError } from '../lib/toast.svelte';
@@ -430,8 +431,8 @@
 
 {#if printPick}
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="modal-backdrop" onclick={(e) => e.target === e.currentTarget && (printPick = null)}>
-    <div class="modal stack" role="dialog" aria-modal="true" aria-labelledby="pick-title">
+  <div class="modal-backdrop" transition:backdrop onclick={(e) => e.target === e.currentTarget && (printPick = null)}>
+    <div class="modal stack" transition:modal role="dialog" aria-modal="true" aria-labelledby="pick-title">
       <h2 id="pick-title">{t('library.pickPrinter')}</h2>
       <p class="pick-file">
         <b>{projectName(printPick.split('/').pop() ?? printPick)}</b>

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { setTheme, theme, type ThemeChoice } from '../lib/theme.svelte';
   import { t, type MessageKey } from '../lib/i18n.svelte';
+  import { slidingPill } from '../lib/motion';
   import Icon, { type IconName } from './Icon.svelte';
 
   const options: { value: ThemeChoice; icon: IconName; label: MessageKey }[] = [
@@ -10,7 +11,7 @@
   ];
 </script>
 
-<div class="switch" role="radiogroup" aria-label={t('theme.label')}>
+<div class="switch" use:slidingPill role="radiogroup" aria-label={t('theme.label')}>
   {#each options as o}
     <button
       role="radio"
@@ -27,6 +28,8 @@
 
 <style>
   .switch {
+    position: relative;
+    isolation: isolate;
     display: inline-flex;
     border: 1px solid var(--border);
     border-radius: 999px;
@@ -46,9 +49,31 @@
     background: transparent;
     color: var(--text);
   }
-  button.on {
-    background: var(--card-2);
+  button.on,
+  button.on:hover {
+    background: transparent;
     color: var(--text);
+  }
+  /* The selected button's background (see slidingPill). */
+  .switch::before {
+    content: '';
+    position: absolute;
+    z-index: -1;
+    inset: 2px auto 2px 0;
+    width: var(--pill-w, 0);
+    transform: translateX(var(--pill-x, 0));
+    border-radius: 999px;
+    background: var(--card-2);
     box-shadow: 0 0 0 1px var(--border);
+  }
+  .switch:global([data-pill='ready'])::before {
+    transition:
+      transform var(--dur-fast) var(--ease-out),
+      width var(--dur-fast) var(--ease-out);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .switch:global([data-pill='ready'])::before {
+      transition: none;
+    }
   }
 </style>

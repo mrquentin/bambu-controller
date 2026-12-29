@@ -4,6 +4,7 @@
   import { api } from '../lib/api';
   import { formatMoney } from '../lib/filament';
   import { i18n, t } from '../lib/i18n.svelte';
+  import { backdrop, modal } from '../lib/motion';
   import { toast, toastError } from '../lib/toast.svelte';
 
   /** Add a spool (no `spool`) or edit one. */
@@ -84,8 +85,8 @@
 <svelte:window onkeydown={(e) => e.key === 'Escape' && onClose()} />
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div class="modal-backdrop" onclick={(e) => e.target === e.currentTarget && onClose()}>
-  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="spool-title">
+<div class="modal-backdrop" transition:backdrop onclick={(e) => e.target === e.currentTarget && onClose()}>
+  <div class="modal" transition:modal role="dialog" aria-modal="true" aria-labelledby="spool-title">
     <form class="stack" onsubmit={save}>
       <h2 id="spool-title">{spool ? t('spools.edit') : t('spools.add')}</h2>
       <div class="grid2">

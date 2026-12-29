@@ -1,9 +1,10 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import type { PrinterDetail } from '../../../shared/api.ts';
   import { liveUpdates, printerCommands } from '../lib/api';
   import { PRINTER_TABS, printerPage, type PrinterTab } from '../../../shared/pages.ts';
   import { t, type MessageKey } from '../lib/i18n.svelte';
+  import { slidingPill } from '../lib/motion';
   import ConnectionBadge from '../components/ConnectionBadge.svelte';
   import PageHeader from '../components/PageHeader.svelte';
   import IconButton from '../components/IconButton.svelte';
@@ -56,6 +57,16 @@
 
   const send = $derived(printerCommands(id));
 
+  // A tab's content comes in from the side its tab is on. Not on the first
+  // one: the page itself is already fading in.
+  let lastTab = untrack(() => tab);
+  let enterFrom = $state<-1 | 0 | 1>(0);
+  $effect.pre(() => {
+    if (tab === lastTab) return;
+    enterFrom = PRINTER_TABS.indexOf(tab) > PRINTER_TABS.indexOf(lastTab) ? 1 : -1;
+    lastTab = tab;
+  });
+
   // Tab strip: on narrow screens it scrolls sideways. Fade the edge that has
   // more tabs behind it, and keep the current tab in view.
   let tabsEl = $state<HTMLElement>();
@@ -82,7 +93,7 @@
 {:else if !data}
   <div class="empty">{t('printer.connecting')}</div>
 {:else}
-  <div class="container stack">
+  <div class="container stack" class:switched={enterFrom !== 0} style:--enter-x="{enterFrom * 8}px">
     <PageHeader title={data.printer.name} crumbs={[{ label: t('nav.printers'), href: '#/' }]}>
       {#snippet badge()}<ConnectionBadge connection={data!.connection} />{/snippet}
       {#snippet description()}
@@ -106,7 +117,7 @@
       <div class="alert info small">{t('printer.readOnly')}</div>
     {/if}
 
-    <nav class="tabs" class:fade-start={fadeStart} class:fade-end={fadeEnd} aria-label={t('printer.sections')} bind:this={tabsEl} onscroll={updateFade}>
+    <nav class="tabs" class:fade-start={fadeStart} class:fade-end={fadeEnd} aria-label={t('printer.sections')} use:slidingPill bind:this={tabsEl} onscroll={updateFade}>
       {#each PRINTER_TABS as tb}
         <a href={printerPage(id, tb)} class:current={tab === tb} aria-current={tab === tb ? 'page' : undefined}>
           {t(TAB_LABELS[tb])}
@@ -237,6 +248,7 @@
 
   /* Tabs */
   .tabs {
+    position: relative;
     display: flex;
     gap: 4px;
     border-bottom: 1px solid var(--border);
@@ -272,7 +284,34 @@
   }
   .tabs a.current {
     color: var(--text);
-    border-bottom-color: var(--accent);
+  }
+  /* Underline of the current tab (see slidingPill). */
+  .tabs::after {
+    content: '';
+    position: absolute;
+    left: 0;
+    bottom: 0;
+    height: 2px;
+    width: var(--pill-w, 0);
+    transform: translateX(var(--pill-x, 0));
+    background: var(--accent);
+  }
+  .tabs:global([data-pill='ready'])::after {
+    transition:
+      transform var(--dur-fast) var(--ease-out),
+      width var(--dur-fast) var(--ease-out);
+  }
+  .switched > .tabs ~ :global(:not(.modal-backdrop)) {
+    --enter-y: 0;
+    animation: enter 200ms var(--ease-out);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .tabs:global([data-pill='ready'])::after {
+      transition: none;
+    }
+    .switched > .tabs ~ :global(:not(.modal-backdrop)) {
+      animation: none;
+    }
   }
   .dot {
     display: inline-block;

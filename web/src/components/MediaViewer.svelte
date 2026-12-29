@@ -1,6 +1,7 @@
 <script lang="ts">
   import { LIBRARY_TIMELAPSES, joinPath, mediaOf } from '../../../shared/files.ts';
   import { t } from '../lib/i18n.svelte';
+  import { backdrop, modal } from '../lib/motion';
   import IconButton from './IconButton.svelte';
 
   let {
@@ -72,8 +73,8 @@
 <svelte:window onkeydown={onKey} />
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div class="modal-backdrop" onclick={(e) => e.target === e.currentTarget && onClose()}>
-  <div class="viewer" role="dialog" aria-modal="true" aria-label={name}>
+<div class="modal-backdrop" transition:backdrop onclick={(e) => e.target === e.currentTarget && onClose()}>
+  <div class="viewer" transition:modal role="dialog" aria-modal="true" aria-label={name}>
     <header>
       <div class="titles">
         <b class="title" title={full}>{name}</b>

@@ -8,6 +8,7 @@
   import { confirmAction } from '../lib/confirm.svelte';
   import { formatGrams, formatMoney } from '../lib/filament';
   import { formatDate, formatTimeAgo, t } from '../lib/i18n.svelte';
+  import { backdrop, modal } from '../lib/motion';
   import { can } from '../lib/session.svelte';
   import { toast, toastError } from '../lib/toast.svelte';
   import Icon from '../components/Icon.svelte';
@@ -303,8 +304,8 @@
 
 {#if importing}
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="modal-backdrop" onclick={(e) => e.target === e.currentTarget && (importing = null)}>
-    <div class="modal stack" role="dialog" aria-modal="true" aria-labelledby="import-title">
+  <div class="modal-backdrop" transition:backdrop onclick={(e) => e.target === e.currentTarget && (importing = null)}>
+    <div class="modal stack" transition:modal role="dialog" aria-modal="true" aria-labelledby="import-title">
       <h2 id="import-title">{t('filament.importTitle')}</h2>
       <p class="muted small" style="margin:0">{t('filament.importIntro')}</p>
       <div class="stack import-list">

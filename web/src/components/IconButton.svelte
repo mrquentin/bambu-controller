@@ -176,6 +176,19 @@
     text-overflow: ellipsis;
     pointer-events: none;
     box-shadow: 0 4px 12px var(--shadow);
+    /* A beat late, so moving across a toolbar doesn't flash every label. */
+    animation: tip var(--dur-quick) ease-out 80ms backwards;
+  }
+  @keyframes tip {
+    from {
+      opacity: 0;
+      scale: 0.98;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .tooltip {
+      animation: none;
+    }
   }
   .tooltip.below {
     transform: translate(-50%, 0);

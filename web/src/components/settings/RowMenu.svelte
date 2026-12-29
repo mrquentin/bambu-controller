@@ -7,6 +7,7 @@
 -->
 <script lang="ts">
   import { tick } from 'svelte';
+  import { menu as menuMotion } from '../../lib/motion';
   import IconButton from '../IconButton.svelte';
 
   type Item = { label: string; onclick: () => void; danger?: boolean };
@@ -15,7 +16,7 @@
   let open = $state(false);
   let root = $state<HTMLElement>();
   let menu = $state<HTMLElement>();
-  let pos = $state({ top: 0, right: 0 });
+  let pos = $state({ top: 0, right: 0, above: false });
 
   async function toggle() {
     open = !open;
@@ -23,7 +24,7 @@
     place();
     await tick();
     place();
-    menu?.querySelector<HTMLElement>('[role=menuitem]')?.focus();
+    menu?.querySelector<HTMLElement>('[role=menuitem]')?.focus({ preventScroll: true });
   }
 
   function place() {
@@ -32,8 +33,8 @@
     const r = button.getBoundingClientRect();
     const h = menu?.offsetHeight ?? 0;
     // Below the button, or above it when there is no room underneath.
-    const top = r.bottom + 4 + h > innerHeight && r.top - 4 - h > 0 ? r.top - 4 - h : r.bottom + 4;
-    pos = { top, right: Math.max(8, innerWidth - r.right) };
+    const above = r.bottom + 4 + h > innerHeight && r.top - 4 - h > 0;
+    pos = { above, top: above ? r.top - 4 - h : r.bottom + 4, right: Math.max(8, innerWidth - r.right) };
   }
 
   function close(focusButton = false) {
@@ -67,9 +68,13 @@
   $effect(() => {
     if (!open) return;
     const hide = () => close();
-    addEventListener('scroll', hide, { capture: true, passive: true });
-    addEventListener('resize', hide);
+    // From the next frame: the event of a scroll that ended just before the click is still to come.
+    const frame = requestAnimationFrame(() => {
+      addEventListener('scroll', hide, { capture: true, passive: true });
+      addEventListener('resize', hide);
+    });
     return () => {
+      cancelAnimationFrame(frame);
       removeEventListener('scroll', hide, { capture: true });
       removeEventListener('resize', hide);
     };
@@ -83,7 +88,7 @@
 </span>
 
 {#if open}
-  <div class="menu" role="menu" aria-label={label} bind:this={menu} style:top="{pos.top}px" style:right="{pos.right}px">
+  <div class="menu" class:above={pos.above} transition:menuMotion role="menu" aria-label={label} bind:this={menu} style:top="{pos.top}px" style:right="{pos.right}px">
     {#each items as item}
       <button role="menuitem" class:danger={item.danger} onclick={() => run(item)}>{item.label}</button>
     {/each}
@@ -97,6 +102,7 @@
   .menu {
     position: fixed;
     z-index: 50;
+    transform-origin: top right;
     min-width: 180px;
     max-width: min(280px, calc(100vw - 16px));
     padding: 6px;
@@ -106,6 +112,9 @@
     border: 1px solid var(--border);
     border-radius: var(--radius);
     box-shadow: 0 8px 24px var(--shadow);
+  }
+  .menu.above {
+    transform-origin: bottom right;
   }
   .menu button {
     justify-content: flex-start;

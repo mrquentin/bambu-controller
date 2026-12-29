@@ -16,6 +16,13 @@ const ACCEPTED = [
     name: 'tar',
     paths: ['node_modules/npm/'],
   },
+  {
+    // GHSA-fc4x-77cm-c82f: no patched promzard exists yet (<= 4.0.0 affected).
+    // Bundled by npm like tar above, and only used for `npm init` prompts, which
+    // the release never runs. Revisit when npm bundles a fixed promzard.
+    name: 'promzard',
+    paths: ['node_modules/npm/'],
+  },
 ];
 
 const BLOCKING = new Set(['high', 'critical']);

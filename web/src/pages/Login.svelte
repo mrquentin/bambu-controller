@@ -188,7 +188,7 @@
       {mode === 'recovery' ? t('login.recoveryHint') : mode === 'passkey' ? t('login.passkeyHint') : t('login.codeHint')}
     </p>
     {#if mode === 'passkey'}
-      {#if error}<div class="alert error">{error}</div>{/if}
+      {#if error}<div class="alert error shake">{error}</div>{/if}
       <!-- svelte-ignore a11y_autofocus -->
       <button class="primary" type="button" disabled={busy} onclick={usePasskey} autofocus>
         {busy ? t('login.pleaseWait') : t('login.usePasskey')}
@@ -207,7 +207,7 @@
       </label>
     {/if}
     {#if mode !== 'passkey'}
-      {#if error}<div class="alert error">{error}</div>{/if}
+      {#if error}<div class="alert error shake">{error}</div>{/if}
       <button class="primary" type="submit" disabled={busy}>{busy ? t('login.pleaseWait') : t('login.verify')}</button>
     {/if}
     {#if mode !== 'passkey' && methods.includes('passkey') && canUsePasskeys}
@@ -242,7 +242,7 @@
         {t('login.usernameOrEmail')}
         <input bind:value={username} autocomplete="username" required maxlength={ACCOUNT.email.maxLength} />
       </label>
-      {#if error}<div class="alert error">{error}</div>{/if}
+      {#if error}<div class="alert error shake">{error}</div>{/if}
       <button class="primary" type="submit" disabled={busy}>{busy ? t('login.pleaseWait') : t('forgot.send')}</button>
     {/if}
     <button type="button" class="link" onclick={() => showForgot(false)}>{t('forgot.back')}</button>
@@ -293,7 +293,7 @@
       </label>
     {/if}
 
-    {#if error}<div class="alert error">{error}</div>{/if}
+    {#if error}<div class="alert error shake">{error}</div>{/if}
 
     <button class="primary" type="submit" disabled={busy}>
       {busy ? t('login.pleaseWait') : setup ? t('login.createAccount') : t('login.signIn')}

@@ -5,6 +5,7 @@
   import { jobPrinting, skippedIds } from '../../../shared/printer.ts';
   import { decodePickMap, objectAt } from '../lib/skip-objects';
   import { t } from '../lib/i18n.svelte';
+  import { backdrop, modal } from '../lib/motion';
   import { confirmAction } from '../lib/confirm.svelte';
   import IconButton from './IconButton.svelte';
 
@@ -171,8 +172,8 @@
 <svelte:window onkeydown={(e) => e.key === 'Escape' && onClose()} />
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div class="modal-backdrop" onclick={(e) => e.target === e.currentTarget && onClose()}>
-  <div class="modal stack skip" role="dialog" aria-modal="true" aria-labelledby="skip-title">
+<div class="modal-backdrop" transition:backdrop onclick={(e) => e.target === e.currentTarget && onClose()}>
+  <div class="modal stack skip" transition:modal role="dialog" aria-modal="true" aria-labelledby="skip-title">
     <header class="row">
       <h2 id="skip-title">{t('job.skipObjects')}</h2>
       <span class="spacer"></span>
