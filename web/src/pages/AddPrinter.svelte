@@ -6,6 +6,7 @@
   import { navigate } from '../lib/router.svelte';
   import { toast } from '../lib/toast.svelte';
   import { t } from '../lib/i18n.svelte';
+  import { backdrop, disclose, modal } from '../lib/motion';
   import PrinterForm, { type PrinterFormValue } from '../components/PrinterForm.svelte';
   import Trans from '../components/Trans.svelte';
   import EmptyState from '../components/EmptyState.svelte';
@@ -146,12 +147,14 @@
 
   <section class="card stack">
     <button class="ghost manual-toggle" onclick={() => (showManual = !showManual)} aria-expanded={showManual}>
-      <Icon name={showManual ? 'chevron-down' : 'chevron-right'} size={18} />
+      <span class="chevron"><Icon name="chevron-right" size={18} /></span>
       {t('addPrinter.manual')}
     </button>
     {#if showManual}
-      <PrinterForm bind:value={form} submitLabel={t('printers.add')} onSubmit={saveManual} />
-      <label class="row small muted"><input type="checkbox" bind:checked={skipTest} /> {t('addPrinter.skipTest')}</label>
+      <div class="stack" transition:disclose>
+        <PrinterForm bind:value={form} submitLabel={t('printers.add')} onSubmit={saveManual} />
+        <label class="row small muted"><input type="checkbox" bind:checked={skipTest} /> {t('addPrinter.skipTest')}</label>
+      </div>
     {/if}
   </section>
 </div>
@@ -160,8 +163,8 @@
 
 {#if selected}
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="modal-backdrop" onclick={(e) => e.target === e.currentTarget && !connecting && (selected = null)}>
-    <form class="modal stack" onsubmit={connect} aria-labelledby="connect-title">
+  <div class="modal-backdrop" transition:backdrop onclick={(e) => e.target === e.currentTarget && !connecting && (selected = null)}>
+    <form class="modal stack" transition:modal onsubmit={connect} aria-labelledby="connect-title">
       <h2 id="connect-title">{t('addPrinter.connectTo', { name: selected.name })}</h2>
       <span class="muted small">{selected.model} · {selected.ip} · {selected.serial}</span>
 
@@ -189,7 +192,7 @@
         <input bind:value={name} maxlength={PRINTER.name.maxLength} disabled={connecting} />
       </label>
 
-      {#if connectError}<div class="alert error">{connectError}</div>{/if}
+      {#if connectError}<div class="alert error shake">{connectError}</div>{/if}
 
       {#if !tlsVerify || /certificate/i.test(connectError ?? '')}
         <label class="row small">
@@ -242,6 +245,17 @@
     font-weight: 600;
     text-align: left;
     white-space: normal;
+  }
+  .chevron {
+    transition: rotate 200ms var(--ease-out);
+  }
+  .manual-toggle[aria-expanded='true'] .chevron {
+    rotate: 90deg;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .chevron {
+      transition: none;
+    }
   }
   .code {
     font-size: 1.4rem;

@@ -29,6 +29,11 @@
   --radius: 12px;
   --radius-sm: 8px;
 
+  /* Motion (values from transitions.dev; the scripted half is lib/motion.ts). */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-quick: 150ms;
+  --dur-fast: 250ms;
+
   /* Page widths: dashboards and lists use the wide one, forms the narrow one. */
   --page-wide: 1920px;
   --page-form: 760px;
@@ -232,7 +237,7 @@ button,
   align-items: center;
   justify-content: center;
   gap: 6px;
-  transition: background 0.12s, border-color 0.12s;
+  transition: background 0.12s, border-color 0.12s, scale var(--dur-quick) var(--ease-out);
   white-space: nowrap;
 }
 
@@ -241,6 +246,13 @@ button:hover:not(:disabled),
   background: var(--hover);
   border-color: var(--hover-border);
   text-decoration: none;
+}
+
+/* Dips under the finger. Not for tabs and menu rows: too wide for it. */
+button:active:not(:disabled, [role='tab'], [role='menuitem']),
+.btn:active {
+  scale: 0.97;
+  transition-duration: 0.12s, 0.12s, 80ms;
 }
 
 button:disabled {
@@ -489,7 +501,7 @@ label.field > select {
 .progress > div {
   height: 100%;
   background: var(--accent);
-  transition: width 0.4s;
+  transition: width 0.4s var(--ease-out);
 }
 
 .alert {
@@ -650,6 +662,77 @@ a.tap {
 .crumbs a:hover {
   color: var(--text);
   text-decoration: none;
+}
+
+/* ---------- Motion ---------- */
+
+/* New content of a page or tab: fades in from `--enter-x` / `--enter-y`.
+   Enter only, so the new content is there (and clickable) at once. */
+@keyframes enter {
+  from {
+    opacity: 0;
+    transform: translate(var(--enter-x, 0), var(--enter-y, 0));
+  }
+}
+
+/* A refused form: add `.shake` to its error message. */
+.shake {
+  animation: shake 280ms linear;
+}
+
+@keyframes shake {
+  0%,
+  57.14% {
+    animation-timing-function: var(--ease-out);
+  }
+  28.57% {
+    transform: translateX(6px);
+    animation-timing-function: var(--ease-out);
+  }
+  57.14% {
+    transform: translateX(-6px);
+  }
+  78.57% {
+    transform: translateX(4px);
+    animation-timing-function: var(--ease-out);
+  }
+}
+
+/* <details> fold open and closed (browsers without ::details-content just switch). */
+@supports selector(::details-content) and (interpolate-size: allow-keywords) {
+  details {
+    interpolate-size: allow-keywords;
+  }
+  details::details-content {
+    height: 0;
+    opacity: 0;
+    overflow: clip;
+    overflow-clip-margin: 4px; /* room for focus rings */
+    transition:
+      height 200ms var(--ease-out),
+      opacity 200ms var(--ease-out),
+      content-visibility 200ms allow-discrete;
+  }
+  details[open]::details-content {
+    height: auto;
+    opacity: 1;
+    /* Readable at once: only closing keeps the content around for the animation. */
+    transition-property: height, opacity;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .shake {
+    animation: none;
+  }
+  button:active:not(:disabled, [role='tab'], [role='menuitem']),
+  .btn:active {
+    scale: none;
+  }
+  .progress > div,
+  details::details-content {
+    transition: none;
+  }
 }
 
 /* ---------- Small screens ---------- */

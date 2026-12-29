@@ -2,6 +2,7 @@
   import { tick } from 'svelte';
   import { confirmState, settleConfirm } from '../lib/confirm.svelte';
   import { t } from '../lib/i18n.svelte';
+  import { backdrop, modal } from '../lib/motion';
 
   /**
    * Accessible confirmation dialog (see lib/confirm.svelte.ts). Focus moves to
@@ -53,10 +54,11 @@
 
 {#if pending}
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="modal-backdrop confirm-backdrop" onclick={(e) => e.target === e.currentTarget && settleConfirm(false)}>
+  <div class="modal-backdrop confirm-backdrop" transition:backdrop onclick={(e) => e.target === e.currentTarget && settleConfirm(false)}>
     <div
       bind:this={dialog}
       class="modal stack confirm"
+      transition:modal
       role="alertdialog"
       aria-modal="true"
       aria-labelledby="confirm-title"

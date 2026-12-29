@@ -5,6 +5,7 @@
   import { api } from '../lib/api';
   import { dock } from '../lib/dock.svelte';
   import { t, type MessageKey } from '../lib/i18n.svelte';
+  import { backdrop } from '../lib/motion';
   import { printerRoute, route } from '../lib/router.svelte';
   import Icon, { type IconName } from './Icon.svelte';
 
@@ -71,7 +72,7 @@
 
 {#if dock.drawer}
   <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div class="backdrop" onclick={() => (dock.drawer = false)}></div>
+  <div class="backdrop" transition:backdrop onclick={() => (dock.drawer = false)}></div>
 {/if}
 
 <aside id="dock" class="dock" class:expanded={dock.expanded} class:drawer={dock.drawer} aria-label={t('dock.label')}>
@@ -137,7 +138,7 @@
     overflow-y: auto;
     overflow-x: hidden;
     scrollbar-width: thin;
-    transition: width 0.15s ease;
+    transition: width var(--dur-quick) var(--ease-out);
   }
   .dock.expanded {
     width: var(--dock-width);
@@ -264,7 +265,7 @@
       width: min(280px, 85vw);
       transform: translateX(-100%);
       visibility: hidden;
-      transition: transform 0.18s ease, visibility 0.18s;
+      transition: transform var(--dur-fast) var(--ease-out), visibility var(--dur-fast);
       box-shadow: 8px 0 24px var(--shadow);
     }
     .dock.drawer {

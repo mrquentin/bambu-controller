@@ -110,7 +110,7 @@
         <input type="password" bind:value={confirm} autocomplete="new-password" required />
       </label>
 
-      {#if error}<div class="alert error">{error}</div>{/if}
+      {#if error}<div class="alert error shake">{error}</div>{/if}
 
       <button class="primary" type="submit" disabled={busy}>
         {busy ? t('login.pleaseWait') : preview.kind === 'invite' ? t('login.createAccount') : t('link.setPassword')}

@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { SessionUser } from '../../../shared/api.ts';
   import { t } from '../lib/i18n.svelte';
+  import { menu } from '../lib/motion';
   import { route } from '../lib/router.svelte';
   import Icon from './Icon.svelte';
 
@@ -48,7 +49,7 @@
   </button>
 
   {#if open}
-    <div class="menu" role="menu" aria-label={t('account.menu')}>
+    <div class="menu" transition:menu role="menu" aria-label={t('account.menu')}>
       <div class="who">
         <div class="name">{user.username}</div>
         <div class="muted small">{t(`role.${user.role}`)}</div>
@@ -83,6 +84,7 @@
     position: absolute;
     right: 0;
     top: calc(100% + 8px);
+    transform-origin: top right;
     min-width: 200px;
     max-width: min(280px, calc(100vw - 24px));
     background: var(--card);

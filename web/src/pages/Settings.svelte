@@ -19,7 +19,7 @@
 </script>
 
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import type { SessionUser } from '../../../shared/api.ts';
   import { t } from '../lib/i18n.svelte';
   import { can, session } from '../lib/session.svelte';
@@ -101,6 +101,13 @@
     if (phone) scrollTo(0, 0);
   });
 
+  // Fade sections in once one was switched to; before that the page itself does.
+  const first = untrack(() => section);
+  let switched = $state(false);
+  $effect.pre(() => {
+    if (section !== first) switched = true;
+  });
+
   let version = $state<string | null>(null);
   onMount(() => {
     api<{ version: string }>('/api/health').then((h) => (version = h.version)).catch(() => {});
@@ -163,7 +170,7 @@
         </nav>
       {/if}
 
-      <div class="content stack">
+      <div class="content stack" class:switched>
         {#key current}
           {#if current === 'profile'}<Profile {user} />
           {:else if current === 'password'}<Password />
@@ -206,6 +213,15 @@
   .content {
     width: 100%;
     max-width: var(--page-form);
+  }
+  .content.switched > :global(:not(.modal-backdrop)) {
+    --enter-y: 4px;
+    animation: enter var(--dur-quick) var(--ease-out);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .content.switched > :global(:not(.modal-backdrop)) {
+      animation: none;
+    }
   }
   .wide .content {
     max-width: 1280px;
@@ -363,7 +379,16 @@
       grid-template-columns: minmax(0, 1fr);
     }
     .content,
-    .wide .content {
+    .content.switched > :global(:not(.modal-backdrop)) {
+    --enter-y: 4px;
+    animation: enter var(--dur-quick) var(--ease-out);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .content.switched > :global(:not(.modal-backdrop)) {
+      animation: none;
+    }
+  }
+  .wide .content {
       max-width: none;
     }
   }

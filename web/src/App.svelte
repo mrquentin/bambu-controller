@@ -1,8 +1,11 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { flip } from 'svelte/animate';
+  import { quintOut } from 'svelte/easing';
   import type { AuthState } from '../../shared/api.ts';
   import { NetworkError, api, authEvents } from './lib/api';
   import { t } from './lib/i18n.svelte';
+  import { duration, toastMotion } from './lib/motion';
   import { match, navigate, printerRoute, replaceRoute, route } from './lib/router.svelte';
   import { toast, toasts } from './lib/toast.svelte';
   import type { SecondFactorMethod } from '../../shared/api.ts';
@@ -224,7 +227,7 @@
 
 <div class="toasts">
   {#each toasts as t (t.id)}
-    <div class="toast {t.kind}">{t.message}</div>
+    <div class="toast {t.kind}" transition:toastMotion animate:flip={{ duration: duration(250), easing: quintOut }}>{t.message}</div>
   {/each}
 </div>
 
@@ -243,6 +246,16 @@
   .main {
     flex: 1;
     min-width: 0;
+  }
+  /* Each page fades in as it opens (and when its data replaces "Loading…"). */
+  .main > :global(:is(.container, .empty)) {
+    --enter-y: 6px;
+    animation: enter 200ms var(--ease-out);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .main > :global(:is(.container, .empty)) {
+      animation: none;
+    }
   }
   .dock-toggle {
     width: 36px;
